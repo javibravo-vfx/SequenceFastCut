@@ -5,7 +5,7 @@
 
 A portable Windows viewer for movie references, shot review and MP4 export.
 
-**[Download SequenceFastCut 0.5.1 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.5.1/SequenceFastCut_0.5.1_Windows_x64_Portable.zip)**
+**[Download SequenceFastCut 0.5.2 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.5.2/SequenceFastCut_0.5.2_Windows_x64_Portable.zip)**
 
 Extract the whole archive and run SequenceFastCut.exe.
 
