@@ -7,7 +7,7 @@
 #include "FrameReview.h"
 struct Monitor:QWidget{
  QImage image,preview;
- QString reviewRoot;
+ QString reviewRoot,formatLabel;
  QJsonObject notes;
  QString frameKey;
  bool visibleMarks=true;
@@ -23,6 +23,13 @@ struct Monitor:QWidget{
   QRect target(QPoint(),image.size().scaled(size(),Qt::KeepAspectRatio));target.moveCenter(rect().center());
   p.setRenderHint(QPainter::SmoothPixmapTransform);p.drawImage(target,visibleMarks&&!preview.isNull()?preview:image);++rendered;
   if(visibleMarks&&notes.contains(frameKey))ReviewCanvas::paintMarks(p,target,notes.value(frameKey).toArray());
+  if(!formatLabel.isEmpty()){
+   p.setFont(QFont("Consolas",9));
+   QRect badge(0,0,p.fontMetrics().horizontalAdvance(formatLabel)+14,21);
+   badge.moveBottomLeft(QPoint(target.left()+6,target.bottom()-6));
+   p.fillRect(badge,QColor(12,14,17,178));p.setPen(QColor("#c8cdd2"));
+   p.drawText(badge,Qt::AlignCenter,formatLabel);
+  }
  }
 };
 #include <cmath>
@@ -153,7 +160,192 @@ struct ReferenceList:QListWidget{
  }
 };
 struct Window:QWidget{
- QWidget controls,header,options,transport;
+ QWidget controls,header,transport;
+ int sourceW=0,sourceH=0;
+ double sar=1;
+ QDialog *settingsDialog=nullptr;
+ QLabel *outputLabel=nullptr,*presetHint=nullptr,*sample=nullptr,*summary=nullptr;
+ QSpinBox border;
+ QPushButton *scan=nullptr;
+ QProgressBar progress;
+ QLabel percent;
+ QByteArray progressBuffer;
+ qint64 totalMs=0,doneMs=0;
+ bool exporting=false,joining=false;
+ static QString dimensions(QSize s){return QString("%1 × %2").arg(s.width()).arg(s.height());}
+ static int even(double n){return qMax(2,2*qRound(n/2.));}
+ struct LayoutSpec{
+  QRect crop;
+  QSize content,canvas;
+  QString filter;
+ };
+ LayoutSpec layoutForExport()const{
+  int w=qMax(2,sourceW),h=qMax(2,sourceH);
+  int mode=sizeMode.currentIndex();
+  bool uhd=mode>=5;
+  int W=uhd?3840:1920,H=uhd?2160:1080;
+  int format=mode?1+(mode-1)%4:0;
+  int trim=format>=3?qMin(border.value(),(h-2)/2):0;
+  QRect crop(0,trim,w,h-2*trim);
+  double dar=w*sar/crop.height();
+  QSize canvas,content;
+  if(!format){
+   double scale=qMin(1.,qMin(3840./(w*sar),2160./h));
+   canvas=content=QSize(even(w*sar*scale),even(h*scale));
+  }else if(format==4){
+   double portrait=double(H)/W;
+   if(dar>portrait){
+    int cw=qMin(w,even(crop.height()*portrait/sar));
+    crop.setX((w-cw)/2);crop.setWidth(cw);
+   }else{
+    int ch=qMin(crop.height(),even(w*sar/portrait));
+    crop=QRect(0,(h-ch)/2,w,ch);
+   }
+   canvas=content=QSize(H,W);
+  }else{
+   content=QSize(even(qMin(double(W),H*dar)),even(qMin(double(H),W/dar)));
+   canvas=format==1?QSize(W,H):content;
+  }
+  QString filter;
+  if(crop!=QRect(0,0,w,h))filter=QString("crop=w=%1:h=%2:x=%3:y=%4:exact=1,").arg(crop.width()).arg(crop.height()).arg(crop.x()).arg(crop.y());
+  filter+=QString("scale=%1:%2:flags=lanczos,setsar=1").arg(content.width()).arg(content.height());
+  if(canvas!=content)filter+=QString(",pad=%1:%2:(ow-iw)/2:(oh-ih)/2:black").arg(canvas.width()).arg(canvas.height());
+  return {crop,content,canvas,filter};
+ }
+ static int detectBars(const QImage &frame){
+  if(frame.isNull()||frame.height()<32)return 0;
+  auto dark=[&](int y){
+   int lit=0,count=0;
+   for(int x=frame.width()/20;x<frame.width()*19/20;x+=qMax(1,frame.width()/160)){
+    ++count;if(qGray(frame.pixel(x,y))>26)++lit;
+   }
+   return lit*100<=count;
+  };
+  int a=0,b=0,limit=frame.height()/3;
+  while(a<limit&&dark(a))++a;
+  while(b<limit&&dark(frame.height()-1-b))++b;
+  if(a>=limit||b>=limit||qMin(a,b)<3||std::abs(a-b)>qMax(4,frame.height()/100))return 0;
+  return qMin(a,b);
+ }
+ void scanBars(){
+  if(view.image.isNull())return;
+  border.setValue(qRound(detectBars(view.image)*double(sourceH)/view.image.height()));
+  updateOptions();
+ }
+ void updateOptions(){
+  if(!outputLabel)return;
+  auto spec=layoutForExport();
+  int mode=sizeMode.currentIndex(),fmt=mode?1+(mode-1)%4:0;
+  border.setEnabled(fmt>=3);scan->setEnabled(fmt>=3&&!view.image.isNull());
+  QStringList tips={"Source aspect • up to UHD, no upscale","Full 16:9 canvas • adds bars if needed","Fit to canvas • keeps the full picture","Wide • trim top and bottom, preserve movie aspect","Vertical 9:16 • center crop, no stretching"};
+  presetHint->setText(tips.at(fmt));
+  QString result=sourceW?dimensions(spec.canvas):"Open a movie";
+  outputLabel->setText(result);
+  summary->setText(sourceW?result+"   ·   "+(codec.currentIndex()?"HEVC 10-bit":"H.264"):"");
+  QPixmap pix(244,148);pix.fill(QColor("#101012"));QPainter p(&pix);
+  if(!view.image.isNull()&&sourceW&&sourceH){
+   auto scaled=spec.canvas.scaled(232,136,Qt::KeepAspectRatio);
+   QRectF area{QPointF(),QSizeF(scaled)};area.moveCenter(QPointF(122,74));
+   p.fillRect(area,Qt::black);
+   QRectF picture(0,0,area.width()*spec.content.width()/spec.canvas.width(),area.height()*spec.content.height()/spec.canvas.height());
+   picture.moveCenter(area.center());
+   QRectF src(spec.crop);
+   double sx=double(view.image.width())/sourceW,sy=double(view.image.height())/sourceH;
+   p.setRenderHint(QPainter::SmoothPixmapTransform);
+   p.drawImage(picture,view.image,QRectF(src.x()*sx,src.y()*sy,src.width()*sx,src.height()*sy));
+   p.setPen(QColor("#585d62"));p.drawRect(area);
+  }
+  p.end();sample->setPixmap(pix);
+ }
+ QString iniPath()const{
+  auto dir=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+  QDir().mkpath(dir);return dir+"/preferences.ini";
+ }
+ QString directory(QString key)const{
+  auto fallback=file.isEmpty()?QStandardPaths::writableLocation(QStandardPaths::MoviesLocation):QFileInfo(file).absolutePath();
+  return QSettings(iniPath(),QSettings::IniFormat).value("paths/"+key,fallback).toString();
+ }
+ void remember(QString key,QString dir){
+  if(!dir.isEmpty())QSettings(iniPath(),QSettings::IniFormat).setValue("paths/"+key,dir);
+ }
+ void beginProgress(){
+  totalMs=doneMs=0;joining=false;exporting=true;
+  int pad=staging?0:qRound(handles.value()*1000./fps);
+  for(auto r:jobs)totalMs+=qMin(duration,r.second+pad)-qMax(0,r.first-pad);
+  progress.setValue(0);percent.setText("0%");progress.show();percent.show();
+ }
+ void report(qint64 ms){
+  if(!exporting||totalMs<=0)return;
+  double ratio=joining?.95+.05*ms/totalMs:(staging?.95:1.)*(doneMs+ms)/totalMs;
+  int n=qBound(0,int(100*ratio),99);
+  if(n>=progress.value()){progress.setValue(n);percent.setText(QString::number(n)+"%");}
+ }
+
+ void buildOptions(){
+  settingsDialog=new QDialog(this,Qt::Dialog|Qt::WindowCloseButtonHint);
+  settingsDialog->setWindowTitle("Export settings");
+  settingsDialog->setMinimumWidth(670);
+  auto layout=new QVBoxLayout(settingsDialog);
+  layout->setContentsMargins(20,16,20,16);layout->setSpacing(12);
+  auto heading=[&](QString text){
+   auto label=new QLabel(text);label->setStyleSheet("color:#72d6f8;font:600 9pt 'Segoe UI';padding-top:2px");
+   layout->addWidget(label);
+  };
+  auto line=[&]{
+   auto rule=new QFrame;rule->setFixedHeight(1);rule->setStyleSheet("background:#38383d");layout->addWidget(rule);
+  };
+  heading("PICTURE");
+  auto first=new QHBoxLayout;first->setSpacing(20);layout->addLayout(first);
+  auto format=new QVBoxLayout;format->setSpacing(7);first->addLayout(format,1);
+  sizeMode.addItems({"Auto   /   Original up to UHD",
+    "1080p   /   Full frame   16:9","1080p   /   Fit original","1080p   /   Wide","1080p   /   Vertical   9:16",
+    "UHD   /   Full frame   16:9","UHD   /   Fit original","UHD   /   Wide","UHD   /   Vertical   9:16"});
+  sizeMode.setMaxVisibleItems(10);
+  format->addWidget(&sizeMode);
+  presetHint=new QLabel;format->addWidget(presetHint);
+  auto cropRow=new QHBoxLayout;format->addLayout(cropRow);
+  cropRow->addWidget(new QLabel("Top / bottom"));border.setSuffix(" px");border.setMinimumWidth(98);
+  border.setToolTip("Pixels removed from each edge of the source frame");
+  cropRow->addWidget(&border);scan=new QPushButton("Detect bars");scan->setAutoDefault(false);
+  scan->setToolTip("Sample the paused frame. Use a bright shot and check the preview.");
+  cropRow->addWidget(scan);format->addStretch();
+  auto right=new QVBoxLayout;first->addLayout(right);
+  sample=new QLabel;sample->setFixedSize(244,148);right->addWidget(sample);
+  outputLabel=new QLabel;outputLabel->setAlignment(Qt::AlignCenter);
+  outputLabel->setStyleSheet("color:white;font:600 11pt 'Segoe UI'");right->addWidget(outputLabel);
+  line();heading("ENCODING");
+  auto grid=new QGridLayout;grid->setHorizontalSpacing(12);grid->setVerticalSpacing(5);layout->addLayout(grid);
+  codec.addItems({"H.264   /   Compatible","HEVC   /   10-bit"});quality.addItems({"Maximum","High","Compact"});quality.setCurrentIndex(1);
+  handles.setRange(0,999);handles.setSuffix(" frames");handles.setToolTip("Separate files only");
+  gpu.setText("NVIDIA NVENC");gpu.setChecked(true);audio.setText("Include audio");
+  auto field=[&](int column,QString label,QWidget* control){
+   grid->addWidget(new QLabel(label),0,column);grid->addWidget(control,1,column);
+  };
+  field(0,"Video codec",&codec);field(1,"Quality",&quality);field(2,"Handles per side",&handles);
+  grid->addWidget(&gpu,2,0);grid->addWidget(&audio,2,1);grid->addWidget(new QLabel("Separate files only"),2,2);
+  line();heading("FILE NAMING");
+  auto names=new QGridLayout;layout->addLayout(names);
+  film.setPlaceholderText("Movie");seq.setPlaceholderText("Sequence");seq.setReadOnly(true);
+  names->addWidget(new QLabel("Movie"),0,0);names->addWidget(new QLabel("Sequence"),0,1);
+  names->addWidget(&film,1,0);names->addWidget(&seq,1,1);
+  auto buttons=new QDialogButtonBox(QDialogButtonBox::Close);
+  buttons->button(QDialogButtonBox::Close)->setText("Done");buttons->button(QDialogButtonBox::Close)->setObjectName("primary");
+  connect(buttons,&QDialogButtonBox::rejected,settingsDialog,&QDialog::accept);
+  layout->addWidget(buttons);
+  connect(&sizeMode,&QComboBox::currentIndexChanged,this,[this](int mode){
+   if((mode==3||mode==4||mode==7||mode==8)&&!cropChosen)scanBars();
+   updateOptions();
+  });
+  connect(&border,&QSpinBox::valueChanged,this,[this]{cropChosen=true;updateOptions();});
+  connect(scan,&QPushButton::clicked,this,[this]{scanBars();});
+  connect(&codec,&QComboBox::currentIndexChanged,this,[this]{updateOptions();});
+  updateOptions();
+ }
+ bool cropChosen=false;
+ void showOptions(){
+  reverse.stop();player.pause();updateOptions();settingsDialog->exec();
+ }
+
  QCheckBox *autoplay=nullptr;
  void fitSequence(){
   if(file.isEmpty())return;
@@ -411,9 +603,10 @@ struct Window:QWidget{
  }
  void listFile(bool saveList){
   if(file.isEmpty())return;
-  auto path=saveList?QFileDialog::getSaveFileName(this,"Save sequences",QFileInfo(file).absolutePath()+"/Sequences.json","Sequences (*.json)"):
-    QFileDialog::getOpenFileName(this,"Load sequences",QFileInfo(file).absolutePath(),"Sequences (*.json)");
+  auto path=saveList?QFileDialog::getSaveFileName(this,"Save sequences",directory("lists")+"/Sequences.json","Sequences (*.json)"):
+    QFileDialog::getOpenFileName(this,"Load sequences",directory("lists"),"Sequences (*.json)");
   if(path.isEmpty())return;
+  remember("lists",QFileInfo(path).absolutePath());
   if(saveList){if(persist(path))status.setText("Saved • "+path);return;}
   if(QMessageBox::question(this,"Load sequences","Replace this movie’s current sequences with the saved list?")!=QMessageBox::Yes)return;
   if(restore(path))persist();else status.setText("Invalid list or different movie");
@@ -586,6 +779,13 @@ struct Window:QWidget{
   panel.setEnabled(!b);if(b){reverse.stop();cancelReview();player.pause();++generation;thumb.kill();}
  }
  void finish(QString msg){
+  if(exporting){
+   exporting=false;
+   if(msg.startsWith("Done")||msg.startsWith("Exported")){
+    progress.setValue(100);percent.setText("100%");
+    QTimer::singleShot(1800,this,[this]{if(!exporting){progress.hide();percent.hide();}});
+   }else {progress.hide();percent.hide();}
+  }
   staging.reset();tmp.clear();
   if(file.isEmpty())view.clear(msg);
   lock(false);status.setText(msg.left(160));
@@ -598,6 +798,18 @@ struct Window:QWidget{
   connect(&proc,&QProcess::errorOccurred,this,[this](QProcess::ProcessError e){
    if(e==QProcess::FailedToStart)finish(proc.errorString());
   });
+  if(exporting&&program=="ffmpeg"){
+   progressBuffer.clear();
+   args=QStringList{"-nostats","-stats_period","0.2","-progress","pipe:1"}+args;
+   connect(&proc,&QProcess::readyReadStandardOutput,this,[this]{
+    progressBuffer+=proc.readAllStandardOutput();
+    int pos;
+    while((pos=progressBuffer.indexOf('\n'))>=0){
+     auto line=progressBuffer.left(pos).trimmed();progressBuffer.remove(0,pos+1);
+     if(line.startsWith("out_time_us="))report(qMax<qint64>(0,line.mid(12).toLongLong()/1000));
+    }
+   });
+  }
   proc.start(exe(program),args);
  }
  void seek(int t){reverse.stop();cancelReview();timeline.follow(t);player.pause();timeline.setValue(t);player.setPosition(timeline.value());}
@@ -645,7 +857,18 @@ struct Window:QWidget{
      color<<(k=="color_space"?"-colorspace":k=="color_transfer"?"-color_trc":"-"+k)<<val;
    }
    hdr=color.contains("smpte2084")||color.contains("arib-std-b67")||data.contains("DOVI configuration");
-   codec.setCurrentIndex(hdr?1:0);
+   sourceW=v["width"].toInt();sourceH=v["height"].toInt();
+   auto parts=v["sample_aspect_ratio"].toString().split(':');
+   sar=parts.value(0).toDouble()/parts.value(1).toDouble();
+   if(!std::isfinite(sar)||sar<=0)sar=1;
+   for(auto sideData:v["side_data_list"].toArray()){
+    if(std::abs(sideData.toObject()["rotation"].toInt())%180==90){std::swap(sourceW,sourceH);sar=1./sar;break;}
+   }
+   view.formatLabel=dimensions({sourceW,sourceH})+"   "+QString::number(fps,'g',6)+" fps";
+   border.setMaximum(qMax(0,sourceH/2-1));border.setValue(0);cropChosen=false;
+   sizeMode.setCurrentIndex(0);
+   codec.setCurrentIndex(hdr?1:0);updateOptions();
+   remember("movie",QFileInfo(path).absolutePath());
    file=path;view.reviewRoot=cacheFile()+".frames";title.setText(QFileInfo(file).fileName());film.setText(QFileInfo(path).completeBaseName());seq.setText("secuencia");
    start=0;end=duration;cuts.clear();timeline.setRange(0,end);timeline.fit();timeline.setValue(0);
    view.clear("Opening video…");
@@ -702,16 +925,17 @@ struct Window:QWidget{
  QString editPath;
  void exportMenu(QPushButton *button,bool sideList){
   auto menu=new QMenu(button);
-  auto selected=menu->addAction("Export Selected Shots Separately",[this,sideList]{save(sideList,SelectedFiles);});
-  auto all=menu->addAction("Export All Shots Separately",[this,sideList]{save(sideList,AllFiles);});
+  auto selected=menu->addAction("Selected shots  ·  Separate MP4s",[this,sideList]{save(sideList,SelectedFiles);});
+  auto all=menu->addAction("All shots  ·  Separate MP4s",[this,sideList]{save(sideList,AllFiles);});
   menu->addSeparator();
-  auto edit=menu->addAction("Export Sequence as One Video",[this,sideList]{save(sideList,OneVideo);});
+  auto edit=menu->addAction("All shots  ·  One MP4",[this,sideList]{save(sideList,OneVideo);});
   connect(menu,&QMenu::aboutToShow,this,[=]{
    auto &list=sideList?static_cast<QListWidget&>(refs):static_cast<QListWidget&>(shots);
    bool available=!busy&&!file.isEmpty()&&list.count()>0;
    selected->setEnabled(available&&!list.selectedItems().isEmpty());
    all->setEnabled(available);edit->setEnabled(available);
   });
+  menu->addSeparator();menu->addAction("Export settings…",[this]{showOptions();});
   button->setMenu(menu);
   button->setToolTip(sideList?"Export shots in the Sequences panel, in list order":"Export shots from the active timeline, in movie order");
  }
@@ -736,7 +960,7 @@ struct Window:QWidget{
   QStringList args={"-v","error","-n","-f","concat","-safe","1","-i",list.fileName(),"-map","0:v:0","-c:v","copy","-tag:v",codec.currentIndex()?"hvc1":"avc1"};
   if(audio.isChecked())args<<"-map"<<"0:a:0?"<<"-c:a"<<"aac"<<"-b:a"<<"160k";
   args<<"-movflags"<<"+faststart"<<tmp;
-  status.setText("Joining shots…");
+  joining=true;report(0);status.setText("Joining shots…");
   run("ffmpeg",args,[this](bool ok,QByteArray,QString err){
    if(!ok){finish(err.right(160));return;}
    if(!QFile::rename(tmp,editPath)){finish("Could not save • "+editPath);return;}
@@ -748,7 +972,7 @@ struct Window:QWidget{
   if(QFile::exists(path)){status.setText("Already exists • "+path);return;}
   staging=std::make_unique<QTemporaryDir>(QFileInfo(path).absolutePath()+"/.sfc-XXXXXX");
   if(!staging->isValid()){finish("Cannot create temporary edit folder");return;}
-  lock(true);index=0;encode(gpu.isChecked());
+  lock(true);index=0;beginProgress();encode(gpu.isChecked());
  }
  void encode(bool hw){
   if(staging&&index>=jobs.size()){assemble();return;}
@@ -767,13 +991,7 @@ struct Window:QWidget{
    args<<"-map"<<"0:a:0?"<<"-af"<<("atrim=start="+seconds(a)+":end="+seconds(b)+",asetpts=PTS-"+seconds(a)+"/TB")<<"-ac"<<"2";
    if(staging)args<<"-c:a"<<"pcm_s16le";else args<<"-c:a"<<"aac"<<"-b:a"<<"160k";
   }
-  QString filter="scale=w='min(3840,iw)':h='min(2160,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos";
-  int mode=sizeMode.currentIndex();
-  if(mode){
-   int w=mode<=2?1920:3840,h=mode<=2?1080:2160;
-   filter=QString("scale=w='max(2,round(min(%1,%2*dar)/2)*2)':h='max(2,round(min(%2,%1/dar)/2)*2)':flags=lanczos,setsar=1").arg(w).arg(h);
-   if(mode%2)filter+=QString(",pad=%1:%2:(ow-iw)/2:(oh-ih)/2:black").arg(w).arg(h);
-  }
+  QString filter=layoutForExport().filter;
   filter="settb=AVTB,trim=start="+boundary(a)+":end="+boundary(b)+",setpts=PTS-STARTPTS,"+filter;
   args<<"-r"<<exportRate<<"-fps_mode"<<"cfr"<<"-vf"<<filter
       <<"-pix_fmt"<<(hevc?(hw?"p010le":"yuv420p10le"):"yuv420p")<<"-c:v";
@@ -784,7 +1002,7 @@ struct Window:QWidget{
   run("ffmpeg",args,[=](bool ok,QByteArray,QString err){
    if(!ok){QFile::remove(tmp);if(hw){gpu.setChecked(false);if(staging){staging.reset();beginEdit(editPath);}else encode(false);}else finish(err.right(160));return;}
    if(!QFile::rename(tmp,out)){finish("Cannot rename "+tmp);return;}
-   tmp.clear();++index;encode(gpu.isChecked());
+   doneMs+=b-a;report(0);tmp.clear();++index;encode(gpu.isChecked());
   });
  }
  void save(bool sideList,ExportMode mode){
@@ -794,15 +1012,16 @@ struct Window:QWidget{
   if(hdr&&codec.currentIndex()==0){QMessageBox::warning(this,"HDR","Choose HEVC 10-bit to retain HDR. SDR conversion changes the image.");return;}
   if(hdr&&QMessageBox::question(this,"HDR","HDR playback requires compatible equipment. Dolby Vision, HDR10+ and mastering metadata may be lost. Continue?")!=QMessageBox::Yes)return;
   if(mode==OneVideo){
-   auto initial=QFileInfo(file).absolutePath()+"/"+clean(film.text())+"_"+clean(seq.text())+(sideList?"_edit.mp4":"_sequence.mp4");
+   auto initial=directory("export")+"/"+clean(film.text())+"_"+clean(seq.text())+(sideList?"_edit.mp4":"_sequence.mp4");
    auto path=QFileDialog::getSaveFileName(this,"Export sequence as one video",initial,"MP4 (*.mp4)",nullptr,QFileDialog::DontConfirmOverwrite);
    if(path.isEmpty())return;
    if(!path.endsWith(".mp4",Qt::CaseInsensitive))path+=".mp4";
-   beginEdit(path);return;
+   remember("export",QFileInfo(path).absolutePath());beginEdit(path);return;
   }
-  folder=QFileDialog::getExistingDirectory(this,"Export shots",QFileInfo(file).absolutePath());
+  folder=QFileDialog::getExistingDirectory(this,"Export shots",directory("export"));
   if(folder.isEmpty())return;
-  lock(true);index=0;encode(gpu.isChecked());
+  remember("export",folder);
+  lock(true);index=0;beginProgress();encode(gpu.isChecked());
  }
  void edit(int action){
   if(file.isEmpty())return;
@@ -849,7 +1068,7 @@ struct Window:QWidget{
  }
  Window(){
   setWindowIcon(QApplication::windowIcon());
-  setWindowTitle("SequenceFastCut   /   0.8.0");resize(1180,740);setAcceptDrops(true);
+  setWindowTitle("SequenceFastCut   /   0.9.0");resize(1180,740);setAcceptDrops(true);
   setStyleSheet(R"(
   QWidget{background:#1c1c1e;color:#eeeeef;font:9pt 'Segoe UI'}
   QPushButton,QLineEdit,QSpinBox,QComboBox{background:#242426;border:1px solid #38383b;padding:5px 8px;border-radius:2px;min-height:18px}
@@ -868,6 +1087,16 @@ struct Window:QWidget{
   QSlider::groove:horizontal{background:#48484b;height:3px}
   QSlider::sub-page:horizontal{background:#4fcaff}
   QSlider::handle:horizontal{background:white;width:10px;margin:-4px 0;border-radius:5px}
+  QProgressBar{background:#343639;border:none;border-radius:4px}
+  QProgressBar::chunk{background:#49cdf5;border-radius:4px}
+  QMenu,QComboBox QAbstractItemView{background:#242528;color:#f1f1f3;border:1px solid #44464a;padding:5px;outline:0;selection-background-color:#23516a}
+  QMenu::item{padding:7px 24px 7px 14px;border-radius:3px}
+  QMenu::item:selected{background:#22536b}
+  QMenu::item:disabled{color:#86898e}
+  QMenu::separator{height:1px;background:#414249;margin:5px}
+  QDialog QComboBox,QDialog QSpinBox,QDialog QLineEdit{background:#28292d;border:1px solid #414248;border-radius:4px;padding:6px 9px}
+  QDialog QLineEdit:focus,QDialog QComboBox:focus,QDialog QSpinBox:focus{border-color:#53c8ee}
+  QDialog QPushButton{padding:6px 12px}
   QScrollBar:horizontal{height:10px;background:#171719}
   QScrollBar::handle:horizontal{background:#555558;min-width:24px}
   )");
@@ -925,7 +1154,7 @@ struct Window:QWidget{
   auto button=[&](QString label,auto fn){
    auto p=new QPushButton(label);bar->addWidget(p);connect(p,&QPushButton::clicked,this,fn);return p;
   };
-  connect(browse,&QPushButton::clicked,this,[this]{open(QFileDialog::getOpenFileName(this,"Open video",{},"Video (*.mkv *.mp4 *.mov *.m4v *.avi)"));});
+  connect(browse,&QPushButton::clicked,this,[this]{open(QFileDialog::getOpenFileName(this,"Open video",directory("movie"),"Video (*.mkv *.mp4 *.mov *.m4v *.avi)"));});
   auto back=icon("Back to In",{});back->setIcon(style()->standardIcon(QStyle::SP_MediaSkipBackward));bar->addWidget(back);
   connect(back,&QPushButton::clicked,this,[this]{seek(start);});
   auto rewind=icon("Reverse [J]",{});rewind->setIcon(style()->standardIcon(QStyle::SP_MediaSeekBackward));bar->addWidget(rewind);
@@ -986,15 +1215,10 @@ struct Window:QWidget{
   sensitivity.setMaximumWidth(240);bar->addWidget(&sensitivity,1);
   button("Detect shots",[this]{detect();})->setObjectName("primary");
   bar->addStretch();
-  auto settings=button("Options",[this]{options.setVisible(!options.isVisible());});
-  settings->setCheckable(true);
+  summary=new QLabel;summary->setStyleSheet("color:#aab2ba;padding:0 6px");bar->addWidget(summary);
+  button("Export settings…",[this]{showOptions();});
   auto exportMain=new QPushButton("Export MP4");exportMain->setObjectName("primary");bar->addWidget(exportMain);exportMenu(exportMain,false);
-  bar=new QHBoxLayout(&options);bar->setContentsMargins(0,0,0,0);rows->addWidget(&options);options.hide();
-  film.setPlaceholderText("Movie");seq.setPlaceholderText("Sequence");seq.setReadOnly(true);bar->addWidget(&film);bar->addWidget(&seq);
-  codec.addItems({"H.264 • Compatible","HEVC • 10 bit"});quality.addItems({"Maximum","High","Compact"});quality.setCurrentIndex(1);
-  handles.setPrefix("Handles ");gpu.setChecked(true);
-  sizeMode.addItems({"Auto • up to UHD","1080p • Full + bars","1080p • Fit","UHD • Full + bars","UHD • Fit"});
-  bar->addWidget(&sizeMode);bar->addWidget(&codec);bar->addWidget(&quality);bar->addWidget(&handles);bar->addWidget(&audio);bar->addWidget(&gpu);
+  buildOptions();
   root->addWidget(&controls);
   shots.setContextMenuPolicy(Qt::CustomContextMenu);
   connect(&shots,&QWidget::customContextMenuRequested,this,[this](QPoint pt){
@@ -1016,7 +1240,10 @@ struct Window:QWidget{
   shots.setSelectionMode(QAbstractItemView::ExtendedSelection);shots.setToolTip("Drag to Sequences • Ctrl + click to pick shots • Shift for a range • R to loop");shots.setViewMode(QListView::IconMode);shots.setWrapping(false);shots.setMovement(QListView::Static);
   shots.setFlow(QListView::LeftToRight);shots.setIconSize({144,82});shots.setGridSize({164,112});shots.setFixedHeight(136);
   root->addWidget(&shots);shots.hide();
-  auto footer=new QHBoxLayout;root->addLayout(footer);footer->addWidget(&status,1);footer->addWidget(&stop);
+  auto footer=new QHBoxLayout;root->addLayout(footer);footer->addWidget(&status,1);
+  progress.setRange(0,100);progress.setTextVisible(false);progress.setFixedHeight(8);progress.setMinimumWidth(180);
+  percent.setMinimumWidth(44);percent.setAlignment(Qt::AlignCenter);
+  footer->addWidget(&progress,2);footer->addWidget(&percent);footer->addWidget(&stop);progress.hide();percent.hide();
   stop.hide();status.setMinimumWidth(0);status.setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);status.setText("Drop an MKV, MP4 or MOV here");
   connect(&stop,&QPushButton::clicked,this,[this]{busy=false;proc.kill();proc.waitForFinished(1500);if(!tmp.isEmpty())QFile::remove(tmp);finish("Stopped");});
   view.setAcceptDrops(true);view.setFocusPolicy(Qt::ClickFocus);
@@ -1206,11 +1433,29 @@ int main(int argc,char** argv){
      if(window.jobs.size()!=2||window.jobs.first().first!=1000||window.jobs.last().first!=0){app.exit(26);return;}
      window.gpu.setChecked(false);window.audio.setChecked(true);
      auto out=window.file+".edit.mp4";
+     if(window.sourceW!=640||window.sourceH!=360||window.view.formatLabel.isEmpty()){app.exit(28);return;}
+     auto movieDir=window.directory("movie");
+     window.remember("export",QDir::tempPath());
+     if(window.directory("export")!=QDir::tempPath()||window.directory("movie")!=movieDir){app.exit(29);return;}
+     auto old=window.view.image;
+     QImage bars(1920,1080,QImage::Format_RGB32);bars.fill(Qt::black);
+     {QPainter paint(&bars);paint.fillRect(0,111,1920,858,Qt::white);}
+     window.sourceW=1920;window.sourceH=1080;window.view.image=bars;
+     window.sizeMode.setCurrentIndex(3);
+     if(window.border.value()!=111||window.layoutForExport().canvas!=QSize(1920,858)){app.exit(30);return;}
+     window.sizeMode.setCurrentIndex(7);
+     if(window.layoutForExport().canvas!=QSize(3840,1716)){app.exit(31);return;}
+     window.sizeMode.setCurrentIndex(4);
+     if(window.layoutForExport().canvas!=QSize(1080,1920)){app.exit(32);return;}
+     window.sizeMode.setCurrentIndex(8);
+     if(window.layoutForExport().canvas!=QSize(2160,3840)){app.exit(33);return;}
+     window.sourceW=640;window.sourceH=360;window.view.image=old;
+     window.border.setValue(0);window.sizeMode.setCurrentIndex(0);
      window.beginEdit(out);
      auto check=new QTimer(&window);
      QObject::connect(check,&QTimer::timeout,&window,[&,out]{
       if(window.busy)return;
-      if(!QFileInfo::exists(out)){
+      if(!QFileInfo::exists(out)||window.progress.value()!=100){
        QFile err(QCoreApplication::applicationDirPath()+"/smoke.log");if(err.open(QIODevice::WriteOnly))err.write(window.status.text().toUtf8());
        app.exit(27);return;
       }
