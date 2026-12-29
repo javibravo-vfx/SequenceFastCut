@@ -5,7 +5,7 @@
 
 A portable Windows viewer for movie references, shot review and MP4 export.
 
-**[Download SequenceFastCut 0.8.0 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.8.0/SequenceFastCut_0.8.0_Windows_x64_Portable.zip)**
+**[Download SequenceFastCut 0.9.0 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.9.0/SequenceFastCut_0.9.0_Windows_x64_Portable.zip)**
 
 Extract the whole archive and run SequenceFastCut.exe.
 
@@ -57,11 +57,30 @@ The repeat icon changes a setting. It does not start playback or reset the playh
 
 | Menu item | Result |
 | --- | --- |
-| Export Selected Shots Separately | One MP4 per selected shot, retaining its original number |
-| Export All Shots Separately | One MP4 for every shot in the source list |
-| Export Sequence as One Video | One continuous MP4 containing the entire list in order |
+| Selected shots · Separate MP4s | One MP4 per selected shot, retaining its original number |
+| All shots · Separate MP4s | One MP4 for every shot in the source list |
+| All shots · One MP4 | One continuous MP4 containing the entire list in order |
 
-All three use **Options** for codec, size, quality and audio. Handles apply only to separate files. One Video stages clips beside the destination and joins the encoded video without recompressing it. Allow space for temporary clips and the final MP4. Choose an unused filename.
+All three use **Export settings** for codec, size, quality and audio. Handles apply only to separate files. One Video stages clips beside the destination and joins the encoded video without recompressing it. Allow space for temporary clips and the final MP4. Choose an unused filename.
+
+The viewer shows the source resolution and frame rate in the lower-left corner. The badge is excluded from frame captures and MP4s. Check the output dimensions beside Export settings. The progress bar tracks encoded duration across all shots and reserves the final 5% for joining a single video.
+
+Movie, MP4 export and sequence JSON folders are remembered separately in preferences.ini in the app’s local data directory.
+
+## Framing
+
+Pause on a bright frame and open **Export settings**. Check the preview before rendering.
+
+| Preset | Full HD | UHD |
+| --- | --- | --- |
+| Full frame | 1920 × 1080 | 3840 × 2160 |
+| Fit original | Fit inside 1920 × 1080 | Fit inside 3840 × 2160 |
+| Wide, example with 111 px bars on a 1920 × 1080 source | 1920 × 858 | 3840 × 1716 |
+| Vertical, centered crop | 1080 × 1920 | 2160 × 3840 |
+
+Full frame pads to 16:9. Fit original preserves the entire frame without adding bars. Wide removes symmetric top and bottom bars and derives the height from the remaining image. Vertical crops the center to 9:16 after the same bar removal.
+
+**Detect bars** samples the current frame. Dark shots and subtitles can affect detection. Adjust **Top / bottom** in source pixels per edge. Use zero for a movie without bars. The same crop is used for all shots in an export.
 
 ## Split a sequence
 
@@ -76,7 +95,7 @@ All three use **Options** for codec, size, quality and audio. Handles apply only
 
 - H.264 8-bit 4:2:0 for broad SDR compatibility. 4K playback requires a capable decoder.
 - HEVC Main 10 for smaller files or 10-bit sources. Some players require an extra codec. Detected PQ and HLG sources require HEVC. Dynamic HDR and mastering metadata are not guaranteed. Verify HDR on a suitable display.
-- Auto keeps source dimensions up to UHD without upscaling. Explicit 1080p / UHD presets resize to fit 1920 × 1080 or 3840 × 2160. Full + bars adds black padding, Fit keeps only the proportional frame. A 2.40:1 image becomes 1920 × 800 or 3840 × 1600 in Fit. Bars already encoded into the movie remain. Variable file size. High is the default. Use Maximum for difficult shadows or grain. Optional first audio stream as AAC stereo.
+- Auto preserves the source aspect up to UHD without upscaling square-pixel sources. Variable file size. High is the default. Use Maximum for difficult shadows or grain. Optional first audio stream as AAC stereo.
 - NVENC retries via CPU on failure. Color tags are passed through when known. Preview and exported video can look different depending on player color management. Encoding is lossy.
 
 ## App icon
