@@ -32,7 +32,8 @@ struct Window:QWidget{
  QAudioOutput speaker;
  QMediaPlayer player;
  Timeline timeline;
- QLabel info,status;
+ QLabel info,status,title;
+ QWidget header,options;
  QListWidget shots;
  QLineEdit film,seq;
  QComboBox codec,quality,sizeMode;
@@ -50,7 +51,7 @@ struct Window:QWidget{
  int generation=0;
  QString exe(QString name){return QCoreApplication::applicationDirPath()+"/"+name+".exe";}
  void lock(bool b){
-  busy=b; controls.setEnabled(!b);stop.setEnabled(b);timeline.setEnabled(!b);shots.setEnabled(!b);
+  busy=b;header.setEnabled(!b); controls.setEnabled(!b);stop.setVisible(b);timeline.setEnabled(!b);shots.setEnabled(!b);
   if(b){player.pause();++generation;thumb.kill();}
  }
  void finish(QString msg){
@@ -82,7 +83,7 @@ struct Window:QWidget{
  void refresh(bool pics=true){
   cuts.removeIf([&](int n){return n<=start||n>=end;});
   cuts<<start<<end;std::sort(cuts.begin(),cuts.end());
-  timeline.marks=cuts;timeline.update();shots.clear();
+  shots.setVisible(pics);timeline.marks=cuts;timeline.update();shots.clear();
   for(int i=1;i<cuts.size();++i){
    auto item=new QListWidgetItem(QString("#%1   %2 s").arg(i,4,10,QChar('0')).arg(seconds(cuts[i]-cuts[i-1])),&shots);
    item->setToolTip(clockText(cuts[i-1])+" - "+clockText(cuts[i]));
@@ -110,7 +111,7 @@ struct Window:QWidget{
    }
    hdr=color.contains("smpte2084")||color.contains("arib-std-b67")||data.contains("DOVI configuration");
    codec.setCurrentIndex(hdr?1:0);
-   file=path;film.setText(QFileInfo(path).completeBaseName());seq.setText("secuencia");
+   file=path;title.setText(QFileInfo(file).fileName());film.setText(QFileInfo(path).completeBaseName());seq.setText("secuencia");
    start=0;end=duration;cuts.clear();timeline.setRange(0,end);timeline.setValue(0);
    player.setSource(QUrl::fromLocalFile(file));player.play();
    lock(false);refresh(false);
@@ -186,9 +187,41 @@ struct Window:QWidget{
   refresh();
  }
  Window(){
-  setWindowTitle("SequenceFastCut   /   0.1.1 beta");resize(1050,740);setAcceptDrops(true);
-  setStyleSheet("QWidget{background:#161a20;color:#e0e6ee;font:10pt 'Segoe UI'} QPushButton,QLineEdit,QSpinBox,QComboBox{background:#29313b;border:1px solid #384351;padding:6px;border-radius:4px} QPushButton:hover{border-color:#52cef6} QPushButton#primary{background:#56d2f8;color:#102131;font-weight:bold} QListWidget{background:#101318;border:0} QListWidget::item:selected{background:#205674} QLabel{color:#82dfff}");
-  auto root=new QVBoxLayout(this);
+  setWindowTitle("SequenceFastCut   /   0.2.0");resize(1050,740);setAcceptDrops(true);
+  setStyleSheet(R"(
+  QWidget{background:#1c1c1e;color:#eeeeef;font:9pt 'Segoe UI'}
+  QPushButton,QLineEdit,QSpinBox,QComboBox{background:#242426;border:1px solid #38383b;padding:5px 8px;border-radius:2px;min-height:18px}
+  QPushButton{border-color:transparent}
+  QPushButton:hover,QPushButton:checked,QComboBox:hover{background:#343437;border-color:#49494b}
+  QPushButton:pressed{background:#414144}
+  QPushButton#primary{color:#65d7ff;border-color:#365666}
+  QWidget:disabled{color:#818184}
+  QListWidget{background:#121214;border:0;outline:0}
+  QListWidget::item:selected{background:#243944;border:1px solid #49caff}
+  QLabel{color:#bdbdc1}
+  QSlider::groove:horizontal{background:#48484b;height:3px}
+  QSlider::sub-page:horizontal{background:#4fcaff}
+  QSlider::handle:horizontal{background:white;width:10px;margin:-4px 0;border-radius:5px}
+  QScrollBar:horizontal{height:10px;background:#171719}
+  QScrollBar::handle:horizontal{background:#555558;min-width:24px}
+  )");
+  auto dark=reinterpret_cast<long (__stdcall *)(void*,unsigned long,const void*,unsigned long)>(QLibrary::resolve("dwmapi","DwmSetWindowAttribute"));
+  int yes=1;if(dark)dark(reinterpret_cast<void*>(winId()),20,&yes,sizeof(yes));
+  auto root=new QVBoxLayout(this);root->setContentsMargins(6,3,6,4);root->setSpacing(4);
+  auto top=new QGridLayout(&header);top->setContentsMargins(0,1,0,2);
+  top->setColumnStretch(0,1);top->setColumnStretch(2,1);
+  auto icon=[](QString name,QString glyph){
+   auto p=new QPushButton(glyph);p->setFixedSize(36,32);p->setToolTip(name);p->setAccessibleName(name);
+   p->setStyleSheet("font:14pt 'Segoe MDL2 Assets';padding:0px");return p;
+  };
+  auto browse=icon("Open video",QString(QChar(0xe8e5)));
+  auto full=icon("Full screen • Esc to exit",QString(QChar(0xe740)));
+  top->addWidget(browse,0,0,Qt::AlignLeft);top->addWidget(full,0,2,Qt::AlignRight);
+  title.setTextFormat(Qt::PlainText);title.setAlignment(Qt::AlignCenter);title.setText("SequenceFastCut");
+  title.setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);title.setStyleSheet("color:white");
+  top->setColumnStretch(1,5);top->addWidget(&title,0,1);root->addWidget(&header);
+  connect(full,&QPushButton::clicked,this,[this]{isFullScreen()?showNormal():showFullScreen();});
+  connect(new QShortcut(QKeySequence(Qt::Key_Escape),this),&QShortcut::activated,this,[this]{if(isFullScreen())showNormal();});
   player.setVideoOutput(&view);player.setAudioOutput(&speaker);
   root->addWidget(&view,1);root->addWidget(&timeline);
   auto rows=new QVBoxLayout(&controls);rows->setContentsMargins(0,0,0,0);
@@ -196,25 +229,30 @@ struct Window:QWidget{
   auto button=[&](QString label,auto fn){
    auto p=new QPushButton(label);bar->addWidget(p);connect(p,&QPushButton::clicked,this,fn);return p;
   };
-  button("Open…",[this]{open(QFileDialog::getOpenFileName(this,"Open video",{},"Video (*.mkv *.mp4 *.mov *.m4v *.avi)"));});
-  button("Play / Pause",[this]{toggle();});bar->addWidget(&info);
+  connect(browse,&QPushButton::clicked,this,[this]{open(QFileDialog::getOpenFileName(this,"Open video",{},"Video (*.mkv *.mp4 *.mov *.m4v *.avi)"));});
+  auto play=icon("Play / Pause",QString(QChar(0xe768)));bar->addWidget(play);
+  connect(play,&QPushButton::clicked,this,[this]{toggle();});
+  connect(&player,&QMediaPlayer::playbackStateChanged,this,[play](QMediaPlayer::PlaybackState state){play->setText(QString(QChar(state==QMediaPlayer::PlayingState?0xe769:0xe768)));});
+  info.setText("00:00:00.000");bar->addWidget(&info);bar->addStretch();
   QStringList labels={"In [I]","Out [O]","+ Cut","Merge","Move cut"};
   for(int i=0;i<5;i++)button(labels[i],[=]{edit(i);});
-  sensitivity.setRange(1,99);sensitivity.setValue(55);sensitivity.setPrefix("Sensitivity ");bar->addWidget(&sensitivity);
+  bar->addStretch();sensitivity.setRange(1,99);sensitivity.setValue(55);sensitivity.setPrefix("Sensitivity ");bar->addWidget(&sensitivity);
   button("Detect shots",[this]{detect();})->setObjectName("primary");
-  bar=new QHBoxLayout;rows->addLayout(bar);
+  auto settings=button("Options",[this]{options.setVisible(!options.isVisible());});
+  settings->setCheckable(true);
+  button("Export MP4",[this]{save();})->setObjectName("primary");
+  bar=new QHBoxLayout(&options);bar->setContentsMargins(0,0,0,0);rows->addWidget(&options);options.hide();
   film.setPlaceholderText("Movie");seq.setPlaceholderText("Sequence");bar->addWidget(&film);bar->addWidget(&seq);
   codec.addItems({"H.264 • Compatible","HEVC • 10 bit"});quality.addItems({"Maximum","High","Compact"});quality.setCurrentIndex(1);
   handles.setPrefix("Handles ");gpu.setChecked(true);
   sizeMode.addItems({"Auto • up to UHD","1080p • Full + bars","1080p • Fit","UHD • Full + bars","UHD • Fit"});
   bar->addWidget(&sizeMode);bar->addWidget(&codec);bar->addWidget(&quality);bar->addWidget(&handles);bar->addWidget(&audio);bar->addWidget(&gpu);
-  button("Export MP4",[this]{save();})->setObjectName("primary");
   root->addWidget(&controls);
   shots.setViewMode(QListView::IconMode);shots.setWrapping(false);shots.setMovement(QListView::Static);
   shots.setIconSize({144,82});shots.setGridSize({164,112});shots.setFixedHeight(136);
-  root->addWidget(&shots);
+  root->addWidget(&shots);shots.hide();
   auto footer=new QHBoxLayout;root->addLayout(footer);footer->addWidget(&status,1);footer->addWidget(&stop);
-  stop.setEnabled(false);status.setText("Drop an MKV, MP4 or MOV here");
+  stop.hide();status.setMinimumWidth(0);status.setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);status.setText("Drop an MKV, MP4 or MOV here");
   connect(&stop,&QPushButton::clicked,this,[this]{busy=false;proc.kill();proc.waitForFinished(1500);if(!tmp.isEmpty())QFile::remove(tmp);finish("Stopped");});
   connect(&shots,&QListWidget::itemClicked,this,[this](QListWidgetItem* item){seek(cuts[shots.row(item)]);});
   connect(&timeline,&QSlider::sliderMoved,this,[this](int v){seek(v);});
