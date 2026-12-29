@@ -2,17 +2,35 @@
 
 A portable Windows viewer for movie references, shot review and MP4 export.
 
-**[Download SequenceFastCut 0.3.0 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.3.0/SequenceFastCut_0.3.0_Windows_x64_Portable.zip)**
+**[Download SequenceFastCut 0.4.2 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.4.2/SequenceFastCut_0.4.2_Windows_x64_Portable.zip)**
 
 Extract the whole archive and run SequenceFastCut.exe.
 
+## Review controls
+
+| Action | Shortcut |
+| --- | --- |
+| Loop one shot immediately | Double-click its thumbnail |
+| Toggle loop for selected shots or In–Out | R |
+| Play or pause | Space |
+| Reverse, pause, forward | J, K, L. Repeat J or L for 2× and 4× |
+| Previous or next frame | Left / Right, comma / period, or [ / ]. Semicolon also advances |
+| Mark range | I / O |
+| Zoom around pointer | Ctrl + drag right or left, or scroll wheel |
+| Pan | Middle drag or drag the lower overview strip |
+| Fit whole movie | F or double-click timeline |
+
+Reverse playback uses successive seeks. Smoothness depends on the source and keyframe interval.
+
 ## Reference playlists
+
+Each thumbnail shows the opening frame of its shot. Drag a thumbnail into the open **References** list, enter a name and confirm. Use **Rename** to change an existing name. **Save list** keeps the named ranges for another session. No extra video files are created.
 
 Open a movie and click **References**. Set In and Out for a scene. Optionally run Detect shots and refine the cuts before pressing **+ In / Out**. Give the scene a name. Repeat for other scenes. **Full movie** resets the active range.
 
 - **Play all** plays each saved range once in list order. Ctrl or Shift select entries for **Play selected**.
 - **Save list** writes a JSON file such as Dinosaurs.json. Each entry stores the range and a snapshot of its current cuts. To keep revised cuts, add the revised range and remove the old entry. Open the same movie before **Load list**. The filename and duration must match.
-- Double-click an entry to load its range. Click **Loop** or press L for the range. Select one or more thumbnails to loop only those shots in movie order. Scrubbing exits loop mode. Seeking between distant shots can introduce a pause. Playback boundaries are approximate.
+- Double-click an entry to load its range. Click **Loop** or press R for the range. Select one or more thumbnails to loop only those shots in movie order. Scrubbing exits loop mode. Seeking between distant shots can introduce a pause. Playback boundaries are approximate.
 - Review at 1×, ½× or ¼×. Mute affects preview only. **Options** controls export. Export always uses the active range and all its cuts, independent of playlist and thumbnail selections.
 
 ## Split a sequence
@@ -31,4 +49,4 @@ Open a movie and click **References**. Set In and Out for a scene. Optionally ru
 
 ## Build
 
-CMake 3.21+, MSVC 2022, Qt 6.8 Widgets and MultimediaWidgets. See the Windows workflow for deployment. Keep ffmpeg.exe and ffprobe.exe beside the application. The workflow uses [Gyan FFmpeg essentials](https://www.gyan.dev/ffmpeg/builds/) and [Qt](https://www.qt.io/). See [FFmpeg source](https://ffmpeg.org/download.html) and [Qt source](https://download.qt.io/archive/qt/6.8/6.8.3/).
+CMake 3.21+, MSVC 2022, Qt 6.8 Widgets and MultimediaWidgets. See the Windows workflow for deployment. Keep ffmpeg.exe, ffprobe.exe and their shared libraries together in the media subfolder. The workflow uses [BtbN FFmpeg shared builds](https://github.com/BtbN/FFmpeg-Builds) and [Qt](https://www.qt.io/). See [FFmpeg source](https://ffmpeg.org/download.html) and [Qt source](https://download.qt.io/archive/qt/6.8/6.8.3/).
