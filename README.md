@@ -2,7 +2,7 @@
 
 A portable Windows viewer for movie references, shot review and MP4 export.
 
-**[Download SequenceFastCut 0.4.2 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.4.2/SequenceFastCut_0.4.2_Windows_x64_Portable.zip)**
+**[Download SequenceFastCut 0.5.1 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.5.1/SequenceFastCut_0.5.1_Windows_x64_Portable.zip)**
 
 Extract the whole archive and run SequenceFastCut.exe.
 
@@ -16,31 +16,32 @@ Extract the whole archive and run SequenceFastCut.exe.
 | Reverse, pause, forward | J, K, L. Repeat J or L for 2× and 4× |
 | Previous or next frame | Left / Right, comma / period, or [ / ]. Semicolon also advances |
 | Mark range | I / O |
-| Zoom around pointer | Ctrl + drag right or left, or scroll wheel |
+| Zoom to an interval | Ctrl + drag across the timeline and release |
+| Zoom around pointer | Scroll wheel |
 | Pan | Middle drag or drag the lower overview strip |
 | Fit whole movie | F or double-click timeline |
 
 Reverse playback uses successive seeks. Smoothness depends on the source and keyframe interval.
 
-## Reference playlists
+## Named sequences and references
 
-Each thumbnail shows the opening frame of its shot. Drag a thumbnail into the open **References** list, enter a name and confirm. Use **Rename** to change an existing name. **Save list** keeps the named ranges for another session. No extra video files are created.
-
-Open a movie and click **References**. Set In and Out for a scene. Optionally run Detect shots and refine the cuts before pressing **+ In / Out**. Give the scene a name. Repeat for other scenes. **Full movie** resets the active range.
-
-- **Play all** plays each saved range once in list order. Ctrl or Shift select entries for **Play selected**.
-- **Save list** writes a JSON file such as Dinosaurs.json. Each entry stores the range and a snapshot of its current cuts. To keep revised cuts, add the revised range and remove the old entry. Open the same movie before **Load list**. The filename and duration must match.
-- Double-click an entry to load its range. Click **Loop** or press R for the range. Select one or more thumbnails to loop only those shots in movie order. Scrubbing exits loop mode. Seeking between distant shots can introduce a pause. Playback boundaries are approximate.
-- Review at 1×, ½× or ¼×. Mute affects preview only. **Options** controls export. Export always uses the active range and all its cuts, independent of playlist and thumbnail selections.
+1. Mark In and Out with I and O. Name the sequence when prompted. The References panel opens with your sequence selected. Use **Name Sequence** to save a range later.
+2. Click **Detect shots**. Start with 75% sensitivity and adjust for your footage. Each thumbnail shows the first frame. Double-click a thumbnail to loop it.
+3. Drag shots into **References** and name them. These are independent ranges. Reviewing one keeps your original cuts on screen. Redetecting does not move saved references.
+4. Ctrl or Shift select entries. **Play selected** plays them once in list order. **Loop selected** repeats them. Double-click one entry to loop it. Scrub to return to the movie.
+5. **Export selected** writes one MP4 per selected reference using its list number. **Export MP4** writes every shot in the active sequence. Choose encoding settings in **Options**.
+6. Switch sequences in the dropdown. Choose **Full movie** before marking another range. The app keeps a local JSON session per movie path in Windows local application data. **Save list** exports all sequences and references. **Load list** replaces the current session. Open the matching movie first.
 
 ## Split a sequence
 
 1. Drop a local MKV, MP4 or MOV. Pause and set In and Out (exclusive). I / O work outside text fields. Arrow stepping uses the average frame duration and is approximate.
 2. Detect shots. Raise sensitivity for missed cuts. Detection replaces manual edits. Flashes can cause extra cuts and gradual transitions can be missed.
 3. Click a thumbnail to seek. Merge removes its starting cut. Move cut places that boundary at the playhead. + Cut splits at the playhead.
-4. Edit movie and sequence names. Export into an empty folder. Example output is `pelicula_secuencia_toma_0001.mp4`. Handles extend both ends in frames, including beyond the selection where possible. Stop keeps completed files.
+4. Check the movie and sequence names. Export into an empty folder. Example output is `pelicula_secuencia_toma_0001.mp4`. Handles extend both ends in frames, including beyond the selection where possible. Stop keeps completed files.
 
 ## Output
+
+- Output uses a constant frame rate based on the source average. Variable frame rate footage can have duplicated or dropped frames. Keep handles at zero for clean cuts.
 
 - H.264 8-bit 4:2:0 for broad SDR compatibility. 4K playback requires a capable decoder.
 - HEVC Main 10 for smaller files or 10-bit sources. Some players require an extra codec. Detected PQ and HLG sources require HEVC. Dynamic HDR and mastering metadata are not guaranteed. Verify HDR on a suitable display.
