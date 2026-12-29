@@ -371,6 +371,7 @@ struct Window:QWidget{
  QList<int> cuts;
  int start=0,end=0,duration=0,index=0;
  double fps=24;
+ QString exportRate="24";
  bool busy=false,hdr=false;
  int generation=0;
  QString exe(QString name){return QCoreApplication::applicationDirPath()+"/media/"+name+".exe";}
@@ -428,7 +429,8 @@ struct Window:QWidget{
    if(!ok||v.isEmpty()||duration<=0){finish(err.isEmpty()?"Cannot read video or duration":err.left(300));return;}
    auto rate=v["avg_frame_rate"].toString().split('/');
    fps=rate.value(0).toDouble()/rate.value(1).toDouble();
-   if(!std::isfinite(fps)||fps<1||fps>500)fps=24;
+   if(!std::isfinite(fps)||fps<1||fps>500){fps=24;exportRate="24";}
+   else exportRate=v["avg_frame_rate"].toString();
    color.clear();
    for(QString k:QStringList{"color_range","color_space","color_transfer","color_primaries"}){
     auto val=v[k].toString();
@@ -484,6 +486,7 @@ struct Window:QWidget{
   });
  }
  QList<QPair<int,int>> jobs;
+ QList<int> refNumbers;
  bool refExport=false;
  QString boundary(int ms)const{return QString::number(qMax(0.,ms/1000.-.0005),'f',6);}
 
@@ -491,7 +494,7 @@ struct Window:QWidget{
   if(index>=jobs.size()){finish(QString("Done • %1 MP4 files in ").arg(index)+folder);return;}
   int pad=qRound(handles.value()*1000./fps);
   int a=qMax(0,jobs[index].first-pad),b=qMin(duration,jobs[index].second+pad);
-  QString base=folder+"/"+clean(film.text())+"_"+clean(seq.text())+(refExport?"_ref_":"_toma_")+QString::number(index+1).rightJustified(4,'0');
+  QString base=folder+"/"+clean(film.text())+"_"+clean(seq.text())+(refExport?"_ref_":"_toma_")+QString::number(refExport?refNumbers[index]:index+1).rightJustified(4,'0');
   out=base+".mp4";tmp=base+"."+QUuid::createUuid().toString(QUuid::Id128)+".mp4";
   if(QFile::exists(out)){finish("Already exists • "+out);return;}
   bool hevc=codec.currentIndex()==1;
@@ -507,7 +510,7 @@ struct Window:QWidget{
    if(mode%2)filter+=QString(",pad=%1:%2:(ow-iw)/2:(oh-ih)/2:black").arg(w).arg(h);
   }
   filter="settb=AVTB,trim=start="+boundary(a)+":end="+boundary(b)+",setpts=PTS-STARTPTS,"+filter;
-  args<<"-fps_mode"<<"passthrough"<<"-vf"<<filter
+  args<<"-r"<<exportRate<<"-fps_mode"<<"cfr"<<"-vf"<<filter
       <<"-pix_fmt"<<(hevc?(hw?"p010le":"yuv420p10le"):"yuv420p")<<"-c:v";
   if(hw)args<<(hevc?"hevc_nvenc":"h264_nvenc")<<"-preset"<<"p6"<<"-rc"<<"vbr"<<"-cq"<<q<<"-b:v"<<"0"<<"-spatial-aq"<<"1";
   else args<<(hevc?"libx265":"libx264")<<"-preset"<<"medium"<<"-crf"<<q;
@@ -521,10 +524,11 @@ struct Window:QWidget{
  }
  void save(bool selected=false){
   if(file.isEmpty()||clean(film.text()).isEmpty()||clean(seq.text()).isEmpty())return;
-  jobs.clear();refExport=selected;
+  jobs.clear();refNumbers.clear();refExport=selected;
   if(selected){
    for(int i=0;i<refs.count();++i)if(refs.item(i)->isSelected()){
     auto r=refs.item(i)->data(Qt::UserRole).toJsonObject();
+    refNumbers.append(i+1);
     jobs.append(qMakePair(r["in"].toInt(),r["out"].toInt()));
    }
    if(jobs.isEmpty()){status.setText("Select references to export");return;}
@@ -564,7 +568,7 @@ struct Window:QWidget{
   for(auto p:{&proc,&thumb})if(p->state()!=QProcess::NotRunning){p->kill();p->waitForFinished(2000);}
  }
  Window(){
-  setWindowTitle("SequenceFastCut   /   0.5.0");resize(1180,740);setAcceptDrops(true);
+  setWindowTitle("SequenceFastCut   /   0.5.1");resize(1180,740);setAcceptDrops(true);
   setStyleSheet(R"(
   QWidget{background:#1c1c1e;color:#eeeeef;font:9pt 'Segoe UI'}
   QPushButton,QLineEdit,QSpinBox,QComboBox{background:#242426;border:1px solid #38383b;padding:5px 8px;border-radius:2px;min-height:18px}
@@ -728,6 +732,9 @@ struct Window:QWidget{
   auto w=qobject_cast<QWidget*>(obj);
   if(!w||w->window()!=this||busy)return false;
   auto type=event->type();
+  if(obj==&timeline&&type==QEvent::MouseButtonPress&&static_cast<QMouseEvent*>(event)->modifiers().testFlag(Qt::ControlModifier)){
+   player.pause();reverse.stop();
+  }
   if(type==QEvent::DragEnter||type==QEvent::DragMove||type==QEvent::Drop){
    auto d=static_cast<QDropEvent*>(event);
    if(!d->mimeData()->hasUrls())return false;
