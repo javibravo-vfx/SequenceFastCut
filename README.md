@@ -1,8 +1,21 @@
 # SequenceFastCut
 
-Windows x64 portable beta. Split a selected movie range into individual MP4 shots.
+A portable Windows viewer for movie references, shot review and MP4 export.
 
-[Windows builds](https://github.com/javibravo-vfx/SequenceFastCut/actions/workflows/windows.yml) • Sign in to GitHub, open a successful run and download **SequenceFastCut-win64** under Artifacts. Extract the entire ZIP and run SequenceFastCut.exe.
+**[Download SequenceFastCut 0.3.0 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.3.0/SequenceFastCut_0.3.0_Windows_x64_Portable.zip)**
+
+Extract the whole archive and run SequenceFastCut.exe.
+
+## Reference playlists
+
+Open a movie and click **References**. Set In and Out for a scene. Optionally run Detect shots and refine the cuts before pressing **+ In / Out**. Give the scene a name. Repeat for other scenes. **Full movie** resets the active range.
+
+- **Play all** plays each saved range once in list order. Ctrl or Shift select entries for **Play selected**.
+- **Save list** writes a JSON file such as Dinosaurs.json. Each entry stores the range and a snapshot of its current cuts. To keep revised cuts, add the revised range and remove the old entry. Open the same movie before **Load list**. The filename and duration must match.
+- Double-click an entry to load its range. Click **Loop** or press L for the range. Select one or more thumbnails to loop only those shots in movie order. Scrubbing exits loop mode. Seeking between distant shots can introduce a pause. Playback boundaries are approximate.
+- Review at 1×, ½× or ¼×. Mute affects preview only. **Options** controls export. Export always uses the active range and all its cuts, independent of playlist and thumbnail selections.
+
+## Split a sequence
 
 1. Drop a local MKV, MP4 or MOV. Pause and set In and Out (exclusive). I / O work outside text fields. Arrow stepping uses the average frame duration and is approximate.
 2. Detect shots. Raise sensitivity for missed cuts. Detection replaces manual edits. Flashes can cause extra cuts and gradual transitions can be missed.
