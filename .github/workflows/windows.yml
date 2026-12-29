@@ -74,12 +74,16 @@ jobs:
           Remove-Item Env:SFC_REVIEW_TEST
           foreach ($codec in 'libx264','libx265') {
             $pix = if ($codec -eq 'libx265') {'yuv420p10le'} else {'yuv420p'}
-            portable/media/ffmpeg.exe -v error -f lavfi -i testsrc2=size=640x360:rate=24 -t 3 -c:v $codec -pix_fmt $pix -preset ultrafast -y "test $codec.mkv"
+            portable/media/ffmpeg.exe -v error -f lavfi -i testsrc2=size=640x360:rate=24 -f lavfi -i anullsrc=sample_rate=48000 -c:a pcm_s16le -t 3 -c:v $codec -pix_fmt $pix -preset ultrafast -y "test $codec.mkv"
             if ($LASTEXITCODE) {exit 1}
             $p = Start-Process portable/SequenceFastCut.exe -ArgumentList ('--smoke "' + (Resolve-Path "test $codec.mkv").Path + '"') -PassThru
             if (!$p.WaitForExit(30000)) { $p.Kill(); throw 'Playback timeout' }
             if ($p.ExitCode -ne 0) { Get-Content portable/smoke.log -ErrorAction SilentlyContinue; throw "Playback error $($p.ExitCode)" }
-            Write-Output "Rendered $codec test movie"
+            $frames = portable/media/ffprobe.exe -v error -select_streams v:0 -count_frames -show_entries stream=nb_read_frames -of csv=p=0 "test $codec.mkv.edit.mp4"
+            if ($frames -ne '36') { throw "Expected 36 frames in edit, got $frames" }
+            $sound = portable/media/ffprobe.exe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "test $codec.mkv.edit.mp4"
+            if ($sound -ne 'aac') { throw 'No AAC in edit' }
+            Write-Output "Rendered $codec test movie and verified $frames frames plus AAC"
           }
       - uses: actions/upload-artifact@v4
         with:
@@ -94,4 +98,4 @@ jobs:
           if (!$version) { exit 0 }
           $zip = "SequenceFastCut_${version}_Windows_x64_Portable.zip"
           Compress-Archive -Path portable/* -DestinationPath $zip
-          gh release create "v$version" $zip --target $env:GITHUB_SHA --title "SequenceFastCut $version" --notes "Windows x64 portable. Includes the Photo Lite Fast review editor, Sequences thumbnails, desktop frame export and shot context menu. Drop videos on the viewer. Ctrl-drag zooms, F fits, J/K/L shuttle and double-click loops a shot. Extract the entire ZIP and launch SequenceFastCut.exe. Choose Full + bars or Fit in Full HD or UHD. H.264 for SDR compatibility, HEVC for 10-bit output."
+          gh release create "v$version" $zip --target $env:GITHUB_SHA --title "SequenceFastCut $version" --notes "Windows x64 portable. Both Export menus support selected shots, all shots separately, or one continuous edit. Repeat switches between sequence and shot without starting playback. Includes Photo Lite Fast Review. Drop videos on the viewer. Ctrl-drag zooms, F fits, J/K/L shuttle and double-click loops a shot. Extract the entire ZIP and launch SequenceFastCut.exe. Choose Full + bars or Fit in Full HD or UHD. H.264 for SDR compatibility, HEVC for 10-bit output."

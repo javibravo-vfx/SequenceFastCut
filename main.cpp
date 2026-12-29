@@ -1,4 +1,5 @@
 #include <QtWidgets>
+#include <memory>
 #include <QMediaPlayer>
 #include <QAudioOutput>
 #include <QVideoSink>
@@ -502,7 +503,7 @@ struct Window:QWidget{
   add(5,0,"Remove",[this]{cancelReview();qDeleteAll(refs.selectedItems());persist();});
   add(5,1,"Full movie",[this]{choose(0);});
   add(6,0,"Loop selected",[this]{playRefs(false,true);});
-  add(6,1,"Export selected",[this]{save(true);});
+  auto exportSide=new QPushButton("Export MP4");grid->addWidget(exportSide,6,1);exportMenu(exportSide,true);
   autoplay=new QCheckBox("Autoplay");autoplay->setChecked(true);
   autoplay->setToolTip("Play a shot on click. Ctrl or Shift selects several.");
   grid->addWidget(autoplay,7,0,1,2);
@@ -585,6 +586,7 @@ struct Window:QWidget{
   panel.setEnabled(!b);if(b){reverse.stop();cancelReview();player.pause();++generation;thumb.kill();}
  }
  void finish(QString msg){
+  staging.reset();tmp.clear();
   if(file.isEmpty())view.clear(msg);
   lock(false);status.setText(msg.left(160));
  }
@@ -695,18 +697,76 @@ struct Window:QWidget{
  bool refExport=false;
  QString boundary(int ms)const{return QString::number(qMax(0.,ms/1000.-.0005),'f',6);}
 
+ enum ExportMode {SelectedFiles,AllFiles,OneVideo};
+ std::unique_ptr<QTemporaryDir> staging;
+ QString editPath;
+ void exportMenu(QPushButton *button,bool sideList){
+  auto menu=new QMenu(button);
+  auto selected=menu->addAction("Export Selected Shots Separately",[this,sideList]{save(sideList,SelectedFiles);});
+  auto all=menu->addAction("Export All Shots Separately",[this,sideList]{save(sideList,AllFiles);});
+  menu->addSeparator();
+  auto edit=menu->addAction("Export Sequence as One Video",[this,sideList]{save(sideList,OneVideo);});
+  connect(menu,&QMenu::aboutToShow,this,[=]{
+   auto &list=sideList?static_cast<QListWidget&>(refs):static_cast<QListWidget&>(shots);
+   bool available=!busy&&!file.isEmpty()&&list.count()>0;
+   selected->setEnabled(available&&!list.selectedItems().isEmpty());
+   all->setEnabled(available);edit->setEnabled(available);
+  });
+  button->setMenu(menu);
+  button->setToolTip(sideList?"Export shots in the Sequences panel, in list order":"Export shots from the active timeline, in movie order");
+ }
+ void plan(bool sideList,ExportMode mode){
+  jobs.clear();refNumbers.clear();refExport=sideList;
+  auto &list=sideList?static_cast<QListWidget&>(refs):static_cast<QListWidget&>(shots);
+  for(int i=0;i<list.count();++i){
+   if(mode==SelectedFiles&&!list.item(i)->isSelected())continue;
+   refNumbers.append(i+1);
+   if(sideList){
+    auto r=list.item(i)->data(Qt::UserRole).toJsonObject();
+    jobs.append(qMakePair(r["in"].toInt(),r["out"].toInt()));
+   }else jobs.append(qMakePair(cuts.at(i),cuts.at(i+1)));
+  }
+ }
+ void assemble(){
+  QFile list(staging->filePath("edit.ffconcat"));
+  if(!list.open(QIODevice::WriteOnly)){finish(list.errorString());return;}
+  for(int i=0;i<jobs.size();i++)list.write("file 'part"+QByteArray::number(i)+".mov'\n");
+  if(!list.flush()){finish(list.errorString());return;}
+  list.close();tmp=staging->filePath("output.mp4");
+  QStringList args={"-v","error","-n","-f","concat","-safe","1","-i",list.fileName(),"-map","0:v:0","-c:v","copy","-tag:v",codec.currentIndex()?"hvc1":"avc1"};
+  if(audio.isChecked())args<<"-map"<<"0:a:0?"<<"-c:a"<<"aac"<<"-b:a"<<"160k";
+  args<<"-movflags"<<"+faststart"<<tmp;
+  status.setText("Joining shots…");
+  run("ffmpeg",args,[this](bool ok,QByteArray,QString err){
+   if(!ok){finish(err.right(160));return;}
+   if(!QFile::rename(tmp,editPath)){finish("Could not save • "+editPath);return;}
+   tmp.clear();finish("Exported • "+editPath);
+  });
+ }
+ void beginEdit(QString path){
+  editPath=path;
+  if(QFile::exists(path)){status.setText("Already exists • "+path);return;}
+  staging=std::make_unique<QTemporaryDir>(QFileInfo(path).absolutePath()+"/.sfc-XXXXXX");
+  if(!staging->isValid()){finish("Cannot create temporary edit folder");return;}
+  lock(true);index=0;encode(gpu.isChecked());
+ }
  void encode(bool hw){
+  if(staging&&index>=jobs.size()){assemble();return;}
   if(index>=jobs.size()){finish(QString("Done • %1 MP4 files in ").arg(index)+folder);return;}
-  int pad=qRound(handles.value()*1000./fps);
+  int pad=staging?0:qRound(handles.value()*1000./fps);
   int a=qMax(0,jobs[index].first-pad),b=qMin(duration,jobs[index].second+pad);
-  QString base=folder+"/"+clean(film.text())+"_"+clean(seq.text())+(refExport?"_ref_":"_toma_")+QString::number(refExport?refNumbers[index]:index+1).rightJustified(4,'0');
+  QString base=folder+"/"+clean(film.text())+"_"+clean(seq.text())+(refExport?"_ref_":"_toma_")+QString::number(refNumbers[index]).rightJustified(4,'0');
   out=base+".mp4";tmp=base+"."+QUuid::createUuid().toString(QUuid::Id128)+".mp4";
+  if(staging){out=staging->filePath("part"+QString::number(index)+".mov");tmp=staging->filePath("encoding.mov");}
   if(QFile::exists(out)){finish("Already exists • "+out);return;}
   bool hevc=codec.currentIndex()==1;
   QString q=QString::number((hevc?17:15)+quality.currentIndex()*3);
   int offset=qMax(0,a-1000);
   QStringList args={"-v","error","-n","-copyts","-start_at_zero","-ss",seconds(offset),"-t",seconds(b-offset+100),"-i",file,"-map","0:v:0"};
-  if(audio.isChecked())args<<"-map"<<"0:a:0?"<<"-af"<<("atrim=start="+seconds(a)+":end="+seconds(b)+",asetpts=PTS-"+seconds(a)+"/TB")<<"-c:a"<<"aac"<<"-ac"<<"2"<<"-b:a"<<"160k";
+  if(audio.isChecked()){
+   args<<"-map"<<"0:a:0?"<<"-af"<<("atrim=start="+seconds(a)+":end="+seconds(b)+",asetpts=PTS-"+seconds(a)+"/TB")<<"-ac"<<"2";
+   if(staging)args<<"-c:a"<<"pcm_s16le";else args<<"-c:a"<<"aac"<<"-b:a"<<"160k";
+  }
   QString filter="scale=w='min(3840,iw)':h='min(2160,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos";
   int mode=sizeMode.currentIndex();
   if(mode){
@@ -722,24 +782,24 @@ struct Window:QWidget{
   args<<"-tag:v"<<(hevc?"hvc1":"avc1")<<color<<"-movflags"<<"+faststart"<<tmp;
   status.setText(QString("Exporting %1 / %2 • %3").arg(index+1).arg(jobs.size()).arg(hw?"NVENC":"CPU"));
   run("ffmpeg",args,[=](bool ok,QByteArray,QString err){
-   if(!ok){QFile::remove(tmp);if(hw){gpu.setChecked(false);encode(false);}else finish(err.right(160));return;}
+   if(!ok){QFile::remove(tmp);if(hw){gpu.setChecked(false);if(staging){staging.reset();beginEdit(editPath);}else encode(false);}else finish(err.right(160));return;}
    if(!QFile::rename(tmp,out)){finish("Cannot rename "+tmp);return;}
    tmp.clear();++index;encode(gpu.isChecked());
   });
  }
- void save(bool selected=false){
+ void save(bool sideList,ExportMode mode){
   if(file.isEmpty()||clean(film.text()).isEmpty()||clean(seq.text()).isEmpty())return;
-  jobs.clear();refNumbers.clear();refExport=selected;
-  if(selected){
-   for(int i=0;i<refs.count();++i)if(refs.item(i)->isSelected()){
-    auto r=refs.item(i)->data(Qt::UserRole).toJsonObject();
-    refNumbers.append(i+1);
-    jobs.append(qMakePair(r["in"].toInt(),r["out"].toInt()));
-   }
-   if(jobs.isEmpty()){status.setText("Select shots to export");return;}
-  }else for(int i=1;i<cuts.size();++i)jobs.append(qMakePair(cuts[i-1],cuts[i]));
+  plan(sideList,mode);
+  if(jobs.isEmpty()){status.setText("Select shots to export");return;}
   if(hdr&&codec.currentIndex()==0){QMessageBox::warning(this,"HDR","Choose HEVC 10-bit to retain HDR. SDR conversion changes the image.");return;}
   if(hdr&&QMessageBox::question(this,"HDR","HDR playback requires compatible equipment. Dolby Vision, HDR10+ and mastering metadata may be lost. Continue?")!=QMessageBox::Yes)return;
+  if(mode==OneVideo){
+   auto initial=QFileInfo(file).absolutePath()+"/"+clean(film.text())+"_"+clean(seq.text())+(sideList?"_edit.mp4":"_sequence.mp4");
+   auto path=QFileDialog::getSaveFileName(this,"Export sequence as one video",initial,"MP4 (*.mp4)",nullptr,QFileDialog::DontConfirmOverwrite);
+   if(path.isEmpty())return;
+   if(!path.endsWith(".mp4",Qt::CaseInsensitive))path+=".mp4";
+   beginEdit(path);return;
+  }
   folder=QFileDialog::getExistingDirectory(this,"Export shots",QFileInfo(file).absolutePath());
   if(folder.isEmpty())return;
   lock(true);index=0;encode(gpu.isChecked());
@@ -789,7 +849,7 @@ struct Window:QWidget{
  }
  Window(){
   setWindowIcon(QApplication::windowIcon());
-  setWindowTitle("SequenceFastCut   /   0.7.1");resize(1180,740);setAcceptDrops(true);
+  setWindowTitle("SequenceFastCut   /   0.8.0");resize(1180,740);setAcceptDrops(true);
   setStyleSheet(R"(
   QWidget{background:#1c1c1e;color:#eeeeef;font:9pt 'Segoe UI'}
   QPushButton,QLineEdit,QSpinBox,QComboBox{background:#242426;border:1px solid #38383b;padding:5px 8px;border-radius:2px;min-height:18px}
@@ -928,7 +988,7 @@ struct Window:QWidget{
   bar->addStretch();
   auto settings=button("Options",[this]{options.setVisible(!options.isVisible());});
   settings->setCheckable(true);
-  button("Export MP4",[this]{save();})->setObjectName("primary");
+  auto exportMain=new QPushButton("Export MP4");exportMain->setObjectName("primary");bar->addWidget(exportMain);exportMenu(exportMain,false);
   bar=new QHBoxLayout(&options);bar->setContentsMargins(0,0,0,0);rows->addWidget(&options);options.hide();
   film.setPlaceholderText("Movie");seq.setPlaceholderText("Sequence");seq.setReadOnly(true);bar->addWidget(&film);bar->addWidget(&seq);
   codec.addItems({"H.264 • Compatible","HEVC • 10 bit"});quality.addItems({"Maximum","High","Compact"});quality.setCurrentIndex(1);
@@ -1132,12 +1192,36 @@ int main(int argc,char** argv){
      if(editor.canvas.flattened().isNull()){app.exit(19);return;}
      window.view.notes["1000"]=editor.canvas.marks;
      if(!window.persist()||!window.restore(window.cacheFile())||!window.view.notes.contains("1000")){app.exit(20);return;}
-     app.exit(0);
+     timer->stop();
+     window.shots.setCurrentRow(1,QItemSelectionModel::ClearAndSelect);
+     window.plan(false,Window::SelectedFiles);
+     if(window.jobs.size()!=1||window.refNumbers.first()!=2){app.exit(23);return;}
+     window.plan(false,Window::AllFiles);
+     if(window.jobs.size()!=window.shots.count()){app.exit(24);return;}
+     window.appendRef("First",0,500,{});
+     window.refs.setCurrentRow(1,QItemSelectionModel::ClearAndSelect);
+     window.plan(true,Window::SelectedFiles);
+     if(window.jobs.size()!=1||window.jobs.first().first!=0){app.exit(25);return;}
+     window.plan(true,Window::OneVideo);
+     if(window.jobs.size()!=2||window.jobs.first().first!=1000||window.jobs.last().first!=0){app.exit(26);return;}
+     window.gpu.setChecked(false);window.audio.setChecked(true);
+     auto out=window.file+".edit.mp4";
+     window.beginEdit(out);
+     auto check=new QTimer(&window);
+     QObject::connect(check,&QTimer::timeout,&window,[&,out]{
+      if(window.busy)return;
+      if(!QFileInfo::exists(out)){
+       QFile err(QCoreApplication::applicationDirPath()+"/smoke.log");if(err.open(QIODevice::WriteOnly))err.write(window.status.text().toUtf8());
+       app.exit(27);return;
+      }
+      app.exit(0);
+     });
+     check->start(100);
     }
    }
   });
   timer->start(120);
-  QTimer::singleShot(16000,&window,[&]{
+  QTimer::singleShot(26000,&window,[&]{
    QFile log(QCoreApplication::applicationDirPath()+"/smoke.log");
    if(log.open(QIODevice::WriteOnly))log.write((window.view.message+" "+window.status.text()+" "+window.player.errorString()+" frames "+QString::number(window.view.rendered)).toUtf8());
    app.exit(2);
