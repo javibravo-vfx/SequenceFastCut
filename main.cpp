@@ -34,7 +34,100 @@ struct Window:QWidget{
  QTimer review;
  QList<QPair<int,int>> ranges;
  int currentRange=0;
+ QWidget panel;
+ QListWidget refs;
+ bool once=false;
+ void cancelReview(){
+  once=false;review.stop();ranges.clear();loop.setChecked(false);
+ }
+ void appendRef(QString name,int a,int b,QJsonArray marks){
+  auto item=new QListWidgetItem(name+"\n"+clockText(a)+" – "+clockText(b),&refs);
+  item->setData(Qt::UserRole,QJsonObject{{"name",name},{"in",a},{"out",b},{"cuts",marks}});
+ }
+ void addRef(){
+  if(file.isEmpty())return;
+  bool ok=false;
+  auto name=QInputDialog::getText(this,"Add reference","Name",QLineEdit::Normal,QString("Sequence %1").arg(refs.count()+1),&ok);
+  if(!ok||name.trimmed().isEmpty())return;
+  QJsonArray marks;
+  for(int c:cuts)if(c>start&&c<end)marks.append(c);
+  appendRef(name.trimmed(),start,end,marks);
+  status.setText("Added reference • Save list to keep your ranges");
+ }
+ void playRefs(bool all){
+  if(refs.count()==0||file.isEmpty())return;
+  cancelReview();currentRange=0;
+  for(int i=0;i<refs.count();i++){
+   if(!all&&!refs.item(i)->isSelected())continue;
+   auto r=refs.item(i)->data(Qt::UserRole).toJsonObject();
+   ranges.append(qMakePair(r["in"].toInt(),r["out"].toInt()));
+  }
+  if(ranges.isEmpty()){status.setText("Select references first");return;}
+  once=true;review.start();player.setPosition(ranges.first().first);player.play();
+ }
+ void listFile(bool saveList){
+  if(file.isEmpty())return;
+  auto path=saveList?QFileDialog::getSaveFileName(this,"Save references",QFileInfo(file).absolutePath()+"/References.json","References (*.json)"):
+    QFileDialog::getOpenFileName(this,"Load references",QFileInfo(file).absolutePath(),"References (*.json)");
+  if(path.isEmpty())return;
+  if(saveList){
+   QJsonArray entries;
+   for(int i=0;i<refs.count();i++)entries.append(refs.item(i)->data(Qt::UserRole).toJsonObject());
+   auto data=QJsonDocument(QJsonObject{{"movie",QFileInfo(file).fileName()},{"duration",duration},{"references",entries}}).toJson();
+   QSaveFile dest(path);
+   if(!dest.open(QIODevice::WriteOnly)||dest.write(data)!=data.size()||!dest.commit()){status.setText("Cannot save • "+dest.errorString());return;}
+   status.setText("Saved • "+path);
+  }else{
+   QFile src(path);
+   if(!src.open(QIODevice::ReadOnly)){status.setText(src.errorString());return;}
+   auto obj=QJsonDocument::fromJson(src.readAll()).object();
+   if(obj["movie"].toString()!=QFileInfo(file).fileName()||obj["duration"].toInt()!=duration||!obj["references"].isArray()){
+    status.setText("Invalid list or different movie");return;
+   }
+   if(!discardRefs())return;
+   cancelReview();refs.clear();
+   for(auto val:obj["references"].toArray()){
+    auto r=val.toObject();int a=r["in"].toInt(-1),b=r["out"].toInt(-1);
+    if(a>=0&&a<b&&b<=duration)appendRef(r["name"].toString(),a,b,r["cuts"].toArray());
+   }
+   status.setText("Loaded • "+path);
+  }
+ }
+ bool discardRefs(){
+  return !refs.count()||QMessageBox::question(this,"References","Leave the current list? Unsaved changes will be lost.")==QMessageBox::Yes;
+ }
+ void closeEvent(QCloseEvent* event) override{
+  if(!discardRefs()){event->ignore();return;}
+  event->accept();
+ }
+ void setupRefs(){
+  auto grid=new QGridLayout(&panel);grid->setContentsMargins(5,4,5,4);
+  panel.setFixedWidth(264);
+  grid->addWidget(new QLabel("REFERENCES"),0,0);
+  auto add=[&](int row,int col,QString label,auto fn){
+   auto p=new QPushButton(label);grid->addWidget(p,row,col);connect(p,&QPushButton::clicked,this,fn);
+  };
+  add(0,1,"+ In / Out",[this]{addRef();});
+  refs.setSelectionMode(QAbstractItemView::ExtendedSelection);
+  refs.setStyleSheet("QListWidget::item{padding:7px;border-bottom:1px solid #272729}");
+  grid->addWidget(&refs,1,0,1,2);
+  grid->addWidget(new QLabel("Double-click to review a sequence"),2,0,1,2);
+  add(3,0,"Play all",[this]{playRefs(true);});
+  add(3,1,"Play selected",[this]{playRefs(false);});
+  add(4,0,"Save list",[this]{listFile(true);});
+  add(4,1,"Load list",[this]{listFile(false);});
+  add(5,0,"Remove",[this]{cancelReview();qDeleteAll(refs.selectedItems());});
+  add(5,1,"Full movie",[this]{if(file.isEmpty())return;cancelReview();player.pause();start=0;end=duration;cuts.clear();refresh(false);});
+  connect(&refs,&QListWidget::itemDoubleClicked,this,[this](QListWidgetItem* item){
+   auto r=item->data(Qt::UserRole).toJsonObject();
+   start=r["in"].toInt();end=r["out"].toInt();seq.setText(r["name"].toString());cuts.clear();
+   for(auto mark:r["cuts"].toArray())if(mark.toInt()>start&&mark.toInt()<end&&!cuts.contains(mark.toInt()))cuts<<mark.toInt();
+   seek(start);refresh();
+  });
+  panel.hide();
+ }
  void startReview(){
+  once=false;
   ranges.clear();currentRange=0;
   if(!loop.isChecked()||busy||file.isEmpty()||cuts.size()<2)return;
   for(int i=0;i<shots.count();i++)if(shots.item(i)->isSelected()){
@@ -48,6 +141,7 @@ struct Window:QWidget{
   if(ranges.isEmpty()||busy)return;
   bool eof=player.mediaStatus()==QMediaPlayer::EndOfMedia;
   if(!eof&&(!player.isPlaying()||player.position()<ranges[currentRange].second))return;
+  if(once&&currentRange+1>=ranges.size()){player.pause();cancelReview();status.setText("End of references");return;}
   currentRange=(currentRange+1)%ranges.size();
   player.setPosition(ranges[currentRange].first);
   if(eof)player.play();
@@ -74,7 +168,7 @@ struct Window:QWidget{
  QString exe(QString name){return QCoreApplication::applicationDirPath()+"/"+name+".exe";}
  void lock(bool b){
   busy=b;header.setEnabled(!b); controls.setEnabled(!b);stop.setVisible(b);timeline.setEnabled(!b);shots.setEnabled(!b);
-  if(b){loop.setChecked(false);player.pause();++generation;thumb.kill();}
+  panel.setEnabled(!b);if(b){cancelReview();player.pause();++generation;thumb.kill();}
  }
  void finish(QString msg){
   lock(false);status.setText(msg.left(160));
@@ -89,7 +183,7 @@ struct Window:QWidget{
   });
   proc.start(exe(program),args);
  }
- void seek(int t){loop.setChecked(false);player.pause();timeline.setValue(t);player.setPosition(timeline.value());}
+ void seek(int t){cancelReview();player.pause();timeline.setValue(t);player.setPosition(timeline.value());}
  void preview(int row,int id){
   if(id!=generation||row>=shots.count())return;
   if(thumb.state()!=QProcess::NotRunning){QTimer::singleShot(50,this,[=]{preview(row,id);});return;}
@@ -103,7 +197,7 @@ struct Window:QWidget{
   thumb.start(exe("ffmpeg"),{"-v","error","-ss",seconds((cuts[row]+cuts[row+1])/2),"-i",file,"-frames:v","1","-vf","scale=144:-2","-c:v","mjpeg","-f","image2pipe","-"});
  }
  void refresh(bool pics=true){
-  loop.setChecked(false);
+  cancelReview();
   cuts.removeIf([&](int n){return n<=start||n>=end;});
   cuts<<start<<end;std::sort(cuts.begin(),cuts.end());
   shots.setVisible(pics);timeline.marks=cuts;timeline.update();shots.clear();
@@ -116,7 +210,7 @@ struct Window:QWidget{
   status.setText(QString("IN  %1     OUT  %2      •      %3 shots      %4").arg(clockText(start),clockText(end)).arg(shots.count()).arg(hdr?"HDR • HEVC only":""));
  }
  void open(QString path){
-  if(busy||path.isEmpty())return;
+  if(busy||path.isEmpty()||!discardRefs())return;refs.clear();
   lock(true);file.clear();shots.clear();player.setSource({});status.setText("Reading video…");
   run("ffprobe",{"-v","error","-select_streams","v:0","-show_streams","-show_format","-of","json",path},[=](bool ok,QByteArray data,QString){
    auto obj=QJsonDocument::fromJson(data).object();
@@ -197,7 +291,7 @@ struct Window:QWidget{
  void edit(int action){
   if(file.isEmpty())return;
   int t=timeline.value();
-  if(action==0&&t<end)start=t;
+  if(action==0&&t<duration){if(t>=end)end=duration;start=t;}
   if(action==1&&t>start)end=t;
   if(action==2&&t>start&&t<end&&!cuts.contains(t))cuts<<t;
   if(action>=3){
@@ -210,7 +304,7 @@ struct Window:QWidget{
   refresh();
  }
  Window(){
-  setWindowTitle("SequenceFastCut   /   0.2.1");resize(1180,740);setAcceptDrops(true);
+  setWindowTitle("SequenceFastCut   /   0.3.0");resize(1180,740);setAcceptDrops(true);
   setStyleSheet(R"(
   QWidget{background:#1c1c1e;color:#eeeeef;font:9pt 'Segoe UI'}
   QPushButton,QLineEdit,QSpinBox,QComboBox{background:#242426;border:1px solid #38383b;padding:5px 8px;border-radius:2px;min-height:18px}
@@ -232,21 +326,24 @@ struct Window:QWidget{
   int yes=1;if(dark)dark(reinterpret_cast<void*>(winId()),20,&yes,sizeof(yes));
   auto root=new QVBoxLayout(this);root->setContentsMargins(6,3,6,4);root->setSpacing(4);
   auto top=new QGridLayout(&header);top->setContentsMargins(0,1,0,2);
-  top->setColumnStretch(0,1);top->setColumnStretch(2,1);
+  top->setColumnStretch(0,1);top->setColumnStretch(2,1);top->setColumnMinimumWidth(2,145);
   auto icon=[](QString name,QString glyph){
    auto p=new QPushButton(glyph);p->setFixedSize(36,32);p->setToolTip(name);p->setAccessibleName(name);
    p->setStyleSheet("font:14pt 'Segoe MDL2 Assets';padding:0px");return p;
   };
   auto browse=icon("Open video",QString(QChar(0xe8e5)));
   auto full=icon("Full screen • Esc to exit",QString(QChar(0xe740)));
-  top->addWidget(browse,0,0,Qt::AlignLeft);top->addWidget(full,0,2,Qt::AlignRight);
+  auto left=new QHBoxLayout;left->addWidget(browse);
+  auto showRefs=new QPushButton("References");showRefs->setCheckable(true);left->addWidget(showRefs);left->addStretch();
+  connect(showRefs,&QPushButton::toggled,&panel,&QWidget::setVisible);
+  top->addLayout(left,0,0);top->addWidget(full,0,2,Qt::AlignRight);
   title.setTextFormat(Qt::PlainText);title.setAlignment(Qt::AlignCenter);title.setText("SequenceFastCut");
   title.setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);title.setStyleSheet("color:white");
   top->setColumnStretch(1,5);top->addWidget(&title,0,1);root->addWidget(&header);
   connect(full,&QPushButton::clicked,this,[this]{isFullScreen()?showNormal():showFullScreen();});
   connect(new QShortcut(QKeySequence(Qt::Key_Escape),this),&QShortcut::activated,this,[this]{if(isFullScreen())showNormal();});
   player.setVideoOutput(&view);player.setAudioOutput(&speaker);
-  root->addWidget(&view,1);root->addWidget(&timeline);
+  auto middle=new QHBoxLayout;root->addLayout(middle,1);middle->addWidget(&view,1);setupRefs();middle->addWidget(&panel);root->addWidget(&timeline);
   auto rows=new QVBoxLayout(&controls);rows->setContentsMargins(0,0,0,0);
   auto bar=new QHBoxLayout;rows->addLayout(bar);
   auto button=[&](QString label,auto fn){
