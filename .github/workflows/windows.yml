@@ -10,6 +10,24 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: javibravo-vfx/PhotoLiteFast
+          ref: bc9ab0fffe00868b1431741b7b1eb500b788c17b
+          path: photo
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - name: Compile original Photo Lite Fast editor
+        run: |
+          python scripts/prepare_review.py
+          if ($LASTEXITCODE) {exit 1}
+          Set-Location photo
+          $env:CGO_ENABLED='0'
+          go build -trimpath -ldflags="-s -w -H windowsgui" -o ../FrameReview.exe ./app
+          if ($LASTEXITCODE) {exit 1}
       - uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.3'
@@ -37,6 +55,8 @@ jobs:
           if ($LASTEXITCODE) {exit 1}
           Invoke-WebRequest https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip -OutFile tools.zip
           Expand-Archive tools.zip tools
+          mkdir portable/Review
+          Copy-Item FrameReview.exe portable/Review
           mkdir portable/media
           Copy-Item tools/*/bin/*.dll,tools/*/bin/ffmpeg.exe,tools/*/bin/ffprobe.exe portable/media
           Copy-Item tools/*/LICENSE* portable/media
@@ -46,6 +66,12 @@ jobs:
           if ($LASTEXITCODE) {exit 1}
       - name: Check MKV playback on Windows
         run: |
+          portable/media/ffmpeg.exe -v error -f lavfi -i testsrc2=size=640x360 -frames:v 1 sample.png
+          $env:SFC_REVIEW_TEST='1'
+          $editor = Start-Process portable/Review/FrameReview.exe -ArgumentList ('"' + (Resolve-Path sample.png).Path + '"') -PassThru
+          if (!$editor.WaitForExit(25000)) { $editor.Kill(); throw 'Review editor did not start' }
+          if (!(Test-Path sample.png.ready)) {throw 'Editor failed to enter review mode'}
+          Remove-Item Env:SFC_REVIEW_TEST
           foreach ($codec in 'libx264','libx265') {
             $pix = if ($codec -eq 'libx265') {'yuv420p10le'} else {'yuv420p'}
             portable/media/ffmpeg.exe -v error -f lavfi -i testsrc2=size=640x360:rate=24 -t 3 -c:v $codec -pix_fmt $pix -preset ultrafast -y "test $codec.mkv"
@@ -68,4 +94,4 @@ jobs:
           if (!$version) { exit 0 }
           $zip = "SequenceFastCut_${version}_Windows_x64_Portable.zip"
           Compress-Archive -Path portable/* -DestinationPath $zip
-          gh release create "v$version" $zip --target $env:GITHUB_SHA --title "SequenceFastCut $version" --notes "Windows x64 portable. Includes a multi-resolution Windows icon and embedded Qt window icon. Drop videos on the viewer. Ctrl-drag zooms, F fits, J/K/L shuttle and double-click loops a shot. Extract the entire ZIP and launch SequenceFastCut.exe. Choose Full + bars or Fit in Full HD or UHD. H.264 for SDR compatibility, HEVC for 10-bit output."
+          gh release create "v$version" $zip --target $env:GITHUB_SHA --title "SequenceFastCut $version" --notes "Windows x64 portable. Includes the Photo Lite Fast review editor, Sequences thumbnails, desktop frame export and shot context menu. Drop videos on the viewer. Ctrl-drag zooms, F fits, J/K/L shuttle and double-click loops a shot. Extract the entire ZIP and launch SequenceFastCut.exe. Choose Full + bars or Fit in Full HD or UHD. H.264 for SDR compatibility, HEVC for 10-bit output."

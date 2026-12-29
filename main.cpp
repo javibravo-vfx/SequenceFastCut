@@ -5,7 +5,8 @@
 #include <QVideoFrame>
 #include "FrameReview.h"
 struct Monitor:QWidget{
- QImage image;
+ QImage image,preview;
+ QString reviewRoot;
  QJsonObject notes;
  QString frameKey;
  bool visibleMarks=true;
@@ -19,7 +20,7 @@ struct Monitor:QWidget{
    p.setPen(QColor("#aaaaaf"));p.drawText(rect().adjusted(12,8,-12,-8),Qt::AlignCenter|Qt::TextWordWrap,message);return;
   }
   QRect target(QPoint(),image.size().scaled(size(),Qt::KeepAspectRatio));target.moveCenter(rect().center());
-  p.setRenderHint(QPainter::SmoothPixmapTransform);p.drawImage(target,image);++rendered;
+  p.setRenderHint(QPainter::SmoothPixmapTransform);p.drawImage(target,visibleMarks&&!preview.isNull()?preview:image);++rendered;
   if(visibleMarks&&notes.contains(frameKey))ReviewCanvas::paintMarks(p,target,notes.value(frameKey).toArray());
  }
 };
@@ -110,6 +111,11 @@ struct ShotStrip:QListWidget{
  QPoint from;
  int pressedRow=-1;
  void mousePressEvent(QMouseEvent* event)override{
+  if(event->button()==Qt::RightButton){
+   auto item=itemAt(event->position().toPoint());
+   if(item&&!item->isSelected())setCurrentItem(item,QItemSelectionModel::ClearAndSelect);
+   pressedRow=-1;event->accept();return;
+  }
   from=event->position().toPoint();pressedRow=indexAt(event->position().toPoint()).row();
   QListWidget::mousePressEvent(event);
  }
@@ -152,7 +158,90 @@ struct Window:QWidget{
   if(file.isEmpty())return;
   timeline.span=qMax(1,end-start);timeline.moveTo(start);
  }
+ int wheelDebt=0;
+ QImage visibleFrame(){
+  if(view.image.isNull())return {};
+  if(view.visibleMarks&&!view.preview.isNull())return view.preview;
+  QImage result=view.image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+  if(view.visibleMarks&&view.notes.value(view.frameKey).isArray()){
+   QPainter p(&result);ReviewCanvas::paintMarks(p,QRectF(result.rect()),view.notes.value(view.frameKey).toArray());
+  }
+  return result;
+ }
+ QString frameName()const{
+  return clean(QFileInfo(file).completeBaseName())+"_"+clockText(view.frameKey.toInt()).replace(':','-');
+ }
+ void desktopFrame(QString directory={}){
+  if(view.image.isNull()||file.isEmpty())return;
+  if(directory.isEmpty())directory=QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
+  if(directory.isEmpty()||!QDir(directory).exists()){status.setText("Desktop unavailable");return;}
+  auto image=visibleFrame();auto stem=QDir(directory).filePath(frameName());
+  auto worker=QThread::create([this,image,stem]{
+   QString msg="Could not write desktop PNG";
+   for(int i=0;i<1000;i++){
+    QFile f(stem+(i?"_"+QString::number(i):QString())+".png");
+    if(!f.open(QIODevice::WriteOnly|QIODevice::NewOnly)){if(f.exists())continue;break;}
+    QImageWriter writer(&f,"png");writer.setCompression(20);
+    if(writer.write(image)&&f.flush())msg="Exported • "+f.fileName();
+    else f.remove();
+    break;
+   }
+   QMetaObject::invokeMethod(this,[this,msg]{status.setText(msg);},Qt::QueuedConnection);
+  });
+  worker->setParent(this);
+  connect(worker,&QThread::finished,worker,&QObject::deleteLater);
+  status.setText("Saving PNG…");worker->start();
+ }
+ QString reviewDir()const{return view.reviewRoot+"/"+view.frameKey;}
+ void loadPreview(){
+  view.preview=QImage();
+  if(view.notes.value(view.frameKey).isObject())view.preview.load(reviewDir()+"/overlay.png");
+ }
  void frameReview(){
+  if(file.isEmpty()||view.image.isNull()||view.frameKey.isEmpty())return;
+  reverse.stop();player.pause();
+  auto key=view.frameKey;
+  QString editor=QCoreApplication::applicationDirPath()+"/Review/FrameReview.exe";
+  if(!QFileInfo::exists(editor)||view.notes.value(key).isArray()){legacyReview();return;}
+  QString dir=reviewDir();
+  if(!QDir().mkpath(dir)){status.setText("Could not create review folder");return;}
+  QString path=dir+"/"+frameName()+".png";
+  QString sidecar=path+".review.json",overlay=dir+"/overlay.png";
+  if(!QFileInfo::exists(path)){
+   QSaveFile frame(path);
+   if(!frame.open(QIODevice::WriteOnly)||!view.image.save(&frame,"PNG")||!frame.commit()){status.setText("Could not prepare review image");return;}
+  }
+  if(view.notes.value(key).isObject()){
+   QSaveFile data(sidecar);auto bytes=QJsonDocument(view.notes.value(key).toObject()).toJson();
+   if(!data.open(QIODevice::WriteOnly)||data.write(bytes)!=bytes.size()||!data.commit()){status.setText("Cannot write review notes");return;}
+  }
+  QProcess helper;QEventLoop wait;
+  connect(&helper,&QProcess::finished,&wait,&QEventLoop::quit);
+  connect(&helper,&QProcess::errorOccurred,&wait,&QEventLoop::quit);
+  helper.setWorkingDirectory(dir);
+  status.setText("Photo Lite Fast • Save notes with Ctrl+S, then close the review window");
+  setEnabled(false);helper.start(editor,{QDir::toNativeSeparators(path)});
+  if(helper.state()!=QProcess::NotRunning)wait.exec();
+  setEnabled(true);view.setFocus();
+  if(helper.exitStatus()!=QProcess::NormalExit||helper.exitCode()!=0||helper.error()==QProcess::FailedToStart){
+   status.setText("Could not open Photo Lite Fast Review");return;
+  }
+  QFile data(sidecar);
+  if(data.open(QIODevice::ReadOnly)){
+   auto doc=QJsonDocument::fromJson(data.readAll());
+   if(!doc.isObject()){status.setText("Cannot read saved notes");return;}
+   view.notes[key]=doc.object();
+   if(QFile::exists(path+".preview.png")){
+    QFile::remove(overlay);QFile::rename(path+".preview.png",overlay);
+   }
+  }else if(!data.exists()){
+   view.notes.remove(key);QFile::remove(overlay);
+  }
+  QFile::remove(path);
+  view.visibleMarks=true;loadPreview();view.update();
+  status.setText("Review closed");persist();
+ }
+ void legacyReview(){
   if(file.isEmpty()||view.image.isNull()||view.frameKey.isEmpty())return;
   reverse.stop();player.pause();
   auto key=view.frameKey;
@@ -184,6 +273,10 @@ struct Window:QWidget{
  }
  void appendRef(QString name,int a,int b,QJsonArray marks){
   auto item=new QListWidgetItem(name+"\n"+clockText(a)+" – "+clockText(b),&refs);
+  item->setSizeHint(QSize(292,68));
+  int row=int(cuts.indexOf(a));
+  if(row>=0&&row<shots.count()&&shots.item(row)->data(Qt::UserRole).toInt()==a)item->setIcon(shots.item(row)->icon());
+  QTimer::singleShot(0,this,[this]{sidePreview();});
   item->setData(Qt::UserRole,QJsonObject{{"name",name},{"in",a},{"out",b},{"cuts",marks}});
  }
  QComboBox groups;
@@ -246,7 +339,7 @@ struct Window:QWidget{
    if(a<0||a>=b||b>duration)return false;
   }
   if(obj["reviews"].isObject())view.notes=obj["reviews"].toObject();
-  sessions=entries;selectGroup(qBound(0,obj["active"].toInt(),int(entries.size())-1));
+  loadPreview();sessions=entries;selectGroup(qBound(0,obj["active"].toInt(),int(entries.size())-1));
   if(sessions.size()>1||refs.count())showRefs->setChecked(true);
   return true;
  }
@@ -269,8 +362,8 @@ struct Window:QWidget{
  }
  void listFile(bool saveList){
   if(file.isEmpty())return;
-  auto path=saveList?QFileDialog::getSaveFileName(this,"Save sequences",QFileInfo(file).absolutePath()+"/References.json","References (*.json)"):
-    QFileDialog::getOpenFileName(this,"Load sequences",QFileInfo(file).absolutePath(),"References (*.json)");
+  auto path=saveList?QFileDialog::getSaveFileName(this,"Save sequences",QFileInfo(file).absolutePath()+"/Sequences.json","Sequences (*.json)"):
+    QFileDialog::getOpenFileName(this,"Load sequences",QFileInfo(file).absolutePath(),"Sequences (*.json)");
   if(path.isEmpty())return;
   if(saveList){if(persist(path))status.setText("Saved • "+path);return;}
   if(QMessageBox::question(this,"Load sequences","Replace this movie’s current sequences with the saved list?")!=QMessageBox::Yes)return;
@@ -288,7 +381,7 @@ struct Window:QWidget{
    ranges.append(qMakePair(r["in"].toInt(),r["out"].toInt()));
    refRows.append(i);
   }
-  if(ranges.isEmpty()){status.setText("Select references first");return;}
+  if(ranges.isEmpty()){status.setText("Select shots first");return;}
   {QSignalBlocker guard(loop);loop.setChecked(repeat);}
   once=!repeat;review.start();playRange();
  }
@@ -297,7 +390,7 @@ struct Window:QWidget{
   auto range=ranges.at(currentRange);
   if(!refRows.isEmpty()){
    auto item=refs.item(refRows.at(currentRange));refs.scrollToItem(item);
-   status.setText(QString("Reference %1 / %2   •   ").arg(currentRange+1).arg(ranges.size())+item->data(Qt::UserRole).toJsonObject()["name"].toString());
+   status.setText(QString("Shot %1 / %2   •   ").arg(currentRange+1).arg(ranges.size())+item->data(Qt::UserRole).toJsonObject()["name"].toString());
   }
   timeline.follow(range.first);player.setPosition(range.first);player.play();
  }
@@ -318,17 +411,18 @@ struct Window:QWidget{
  void setupRefs(){
   auto grid=new QGridLayout(&panel);grid->setContentsMargins(5,4,5,4);
   grid->addWidget(&groups,0,0,1,2);connect(&groups,&QComboBox::activated,this,[this](int i){choose(i);});
-  panel.setFixedWidth(284);
+  panel.setFixedWidth(330);
   auto add=[&](int row,int col,QString label,auto fn){
    auto p=new QPushButton(label);grid->addWidget(p,row,col);connect(p,&QPushButton::clicked,this,fn);
   };
+  refs.setIconSize({86,50});refs.setWordWrap(true);
   refs.setDragDropMode(QAbstractItemView::DropOnly);refs.setAcceptDrops(true);refs.viewport()->setAcceptDrops(true);
   refs.receive=[this](int i){
    if(busy||i<0||i+1>=cuts.size())return;
    int a=cuts[i],b=cuts[i+1];
    QTimer::singleShot(0,this,[this,a,b,i]{
     bool ok=false;
-    QString name=QInputDialog::getText(this,"Add shot to References","Shot name",QLineEdit::Normal,
+    QString name=QInputDialog::getText(this,"Add shot to Sequences","Shot name",QLineEdit::Normal,
      QString("Shot %1").arg(i+1,4,10,QChar('0')),&ok).trimmed();
     if(!ok||name.isEmpty())return;
     appendRef(name,a,b,QJsonArray{});
@@ -343,7 +437,7 @@ struct Window:QWidget{
   add(2,1,"Rename",[this]{
    auto item=refs.currentItem();if(!item)return;
    auto r=item->data(Qt::UserRole).toJsonObject();bool ok=false;
-   auto name=QInputDialog::getText(this,"Rename reference","Name",QLineEdit::Normal,r["name"].toString(),&ok).trimmed();
+   auto name=QInputDialog::getText(this,"Rename shot","Name",QLineEdit::Normal,r["name"].toString(),&ok).trimmed();
    if(!ok||name.isEmpty())return;
    r["name"]=name;item->setData(Qt::UserRole,r);
    item->setText(name+"\n"+clockText(r["in"].toInt())+" – "+clockText(r["out"].toInt()));persist();
@@ -357,7 +451,7 @@ struct Window:QWidget{
   add(6,0,"Loop selected",[this]{playRefs(false,true);});
   add(6,1,"Export selected",[this]{save(true);});
   autoplay=new QCheckBox("Autoplay");autoplay->setChecked(true);
-  autoplay->setToolTip("Play a reference on click. Ctrl or Shift selects several.");
+  autoplay->setToolTip("Play a shot on click. Ctrl or Shift selects several.");
   grid->addWidget(autoplay,7,0,1,2);
   connect(&refs,&QListWidget::itemClicked,this,[this](QListWidgetItem* item){
    if(QApplication::keyboardModifiers()&(Qt::ControlModifier|Qt::ShiftModifier))return;
@@ -383,7 +477,7 @@ struct Window:QWidget{
   if(!eof&&(!player.isPlaying()||player.position()<ranges[currentRange].second))return;
   if(once&&currentRange+1>=ranges.size()){
    bool fromRefs=!refRows.isEmpty();int stopAt=ranges.last().second;
-   player.pause();cancelReview();if(fromRefs)status.setText("End of references");
+   player.pause();cancelReview();if(fromRefs)status.setText("End of selected shots");
    if(stopAt<duration)player.setPosition(qMax(0,stopAt-qRound(1000/fps)));
    return;
   }
@@ -398,7 +492,30 @@ struct Window:QWidget{
  QComboBox codec,quality,sizeMode;
  QCheckBox audio{"Audio"},gpu{"NVENC"};
  QSlider sensitivity{Qt::Horizontal};QSpinBox handles;
- QProcess proc,thumb;
+ QProcess proc,thumb,side;
+ void sidePreview(){
+  if(file.isEmpty()||busy||side.state()!=QProcess::NotRunning)return;
+  int t=-1;
+  for(int i=0;i<refs.count();i++){
+   auto item=refs.item(i);
+   if(item->icon().isNull()&&!item->data(Qt::UserRole+1).toBool()){t=item->data(Qt::UserRole).toJsonObject()["in"].toInt();break;}
+  }
+  if(t<0)return;
+  auto source=file;
+  side.disconnect(this);
+  connect(&side,&QProcess::finished,this,[this,t,source]{
+   auto bytes=side.readAllStandardOutput();QPixmap pix;
+   if(file==source){
+    pix.loadFromData(bytes);
+    for(int i=0;i<refs.count();i++){
+     auto item=refs.item(i);if(item->data(Qt::UserRole).toJsonObject()["in"].toInt()!=t)continue;
+     if(!pix.isNull())item->setIcon(QIcon(pix));else item->setData(Qt::UserRole+1,true);
+    }
+   }
+   QTimer::singleShot(0,this,[this]{sidePreview();});
+  });
+  side.start(exe("ffmpeg"),{"-v","error","-ss",boundary(t),"-i",source,"-frames:v","1","-vf","scale=172:-2","-c:v","mjpeg","-f","image2pipe","-"});
+ }
  QPushButton stop{"Stop"};
  QString file,folder,tmp,out;
  QStringList color;
@@ -410,7 +527,7 @@ struct Window:QWidget{
  int generation=0;
  QString exe(QString name){return QCoreApplication::applicationDirPath()+"/media/"+name+".exe";}
  void lock(bool b){
-  busy=b;transport.setEnabled(!b);header.setEnabled(!b); controls.setEnabled(!b);stop.setVisible(b);timeline.setEnabled(!b);shots.setEnabled(!b);
+  busy=b;if(!b)QTimer::singleShot(0,this,[this]{sidePreview();});transport.setEnabled(!b);header.setEnabled(!b); controls.setEnabled(!b);stop.setVisible(b);timeline.setEnabled(!b);shots.setEnabled(!b);
   panel.setEnabled(!b);if(b){reverse.stop();cancelReview();player.pause();++generation;thumb.kill();}
  }
  void finish(QString msg){
@@ -447,14 +564,14 @@ struct Window:QWidget{
   shots.setVisible(pics);timeline.marks=cuts;timeline.update();shots.clear();
   for(int i=1;i<cuts.size();++i){
    auto item=new QListWidgetItem(QString("#%1   %2 s").arg(i,4,10,QChar('0')).arg(seconds(cuts[i]-cuts[i-1])),&shots);
-   item->setToolTip(clockText(cuts[i-1])+" - "+clockText(cuts[i]));
+   item->setData(Qt::UserRole,cuts[i-1]);item->setToolTip(clockText(cuts[i-1])+" - "+clockText(cuts[i]));
   }
   ++generation;thumb.kill();
   if(pics)preview(0,generation);
   status.setText(QString("IN  %1     OUT  %2      •      %3 shots      %4").arg(clockText(start),clockText(end)).arg(shots.count()).arg(hdr?"HDR • HEVC only":""));persist();
  }
  void open(QString path){
-  if(busy||path.isEmpty()||!discardRefs())return;view.notes=QJsonObject{};view.frameKey.clear();refs.clear();sessions=QJsonArray{};groups.clear();active=0;markedIn=markedOut=false;
+  if(busy||path.isEmpty()||!discardRefs())return;view.notes=QJsonObject{};view.frameKey.clear();view.preview=QImage();wheelDebt=0;refs.clear();sessions=QJsonArray{};groups.clear();active=0;markedIn=markedOut=false;
   lock(true);file.clear();shots.clear();player.setSource({});view.clear("Reading video…");status.setText("Reading video…");
   run("ffprobe",{"-v","error","-select_streams","v:0","-show_streams","-show_format","-of","json",path},[=](bool ok,QByteArray data,QString err){
    auto obj=QJsonDocument::fromJson(data).object();
@@ -473,7 +590,7 @@ struct Window:QWidget{
    }
    hdr=color.contains("smpte2084")||color.contains("arib-std-b67")||data.contains("DOVI configuration");
    codec.setCurrentIndex(hdr?1:0);
-   file=path;title.setText(QFileInfo(file).fileName());film.setText(QFileInfo(path).completeBaseName());seq.setText("secuencia");
+   file=path;view.reviewRoot=cacheFile()+".frames";title.setText(QFileInfo(file).fileName());film.setText(QFileInfo(path).completeBaseName());seq.setText("secuencia");
    start=0;end=duration;cuts.clear();timeline.setRange(0,end);timeline.fit();timeline.setValue(0);
    view.clear("Opening video…");
    player.setSource(QUrl::fromLocalFile(file));player.play();
@@ -565,7 +682,7 @@ struct Window:QWidget{
     refNumbers.append(i+1);
     jobs.append(qMakePair(r["in"].toInt(),r["out"].toInt()));
    }
-   if(jobs.isEmpty()){status.setText("Select references to export");return;}
+   if(jobs.isEmpty()){status.setText("Select shots to export");return;}
   }else for(int i=1;i<cuts.size();++i)jobs.append(qMakePair(cuts[i-1],cuts[i]));
   if(hdr&&codec.currentIndex()==0){QMessageBox::warning(this,"HDR","Choose HEVC 10-bit to retain HDR. SDR conversion changes the image.");return;}
   if(hdr&&QMessageBox::question(this,"HDR","HDR playback requires compatible equipment. Dolby Vision, HDR10+ and mastering metadata may be lost. Continue?")!=QMessageBox::Yes)return;
@@ -611,13 +728,14 @@ struct Window:QWidget{
  }
  ~Window() override{
   qApp->removeEventFilter(this);reverse.stop();review.stop();
+  for(auto thread:findChildren<QThread*>(QString(),Qt::FindDirectChildrenOnly))thread->wait();
   for(auto obj:findChildren<QObject*>())obj->disconnect(this);
   player.stop();player.setVideoSink(nullptr);player.setAudioOutput(nullptr);
-  for(auto p:{&proc,&thumb})if(p->state()!=QProcess::NotRunning){p->kill();p->waitForFinished(2000);}
+  for(auto p:{&proc,&thumb,&side})if(p->state()!=QProcess::NotRunning){p->kill();p->waitForFinished(2000);}
  }
  Window(){
   setWindowIcon(QApplication::windowIcon());
-  setWindowTitle("SequenceFastCut   /   0.6.0");resize(1180,740);setAcceptDrops(true);
+  setWindowTitle("SequenceFastCut   /   0.7.0");resize(1180,740);setAcceptDrops(true);
   setStyleSheet(R"(
   QWidget{background:#1c1c1e;color:#eeeeef;font:9pt 'Segoe UI'}
   QPushButton,QLineEdit,QSpinBox,QComboBox{background:#242426;border:1px solid #38383b;padding:5px 8px;border-radius:2px;min-height:18px}
@@ -643,7 +761,7 @@ struct Window:QWidget{
   int yes=1;if(dark)dark(reinterpret_cast<void*>(winId()),20,&yes,sizeof(yes));
   auto root=new QVBoxLayout(this);root->setContentsMargins(6,3,6,4);root->setSpacing(4);
   auto top=new QGridLayout(&header);top->setContentsMargins(0,1,0,2);
-  top->setColumnStretch(0,1);top->setColumnStretch(2,1);top->setColumnMinimumWidth(2,145);
+  top->setColumnStretch(0,1);top->setColumnStretch(2,1);top->setColumnMinimumWidth(2,236);
   auto icon=[](QString name,QString glyph){
    auto p=new QPushButton(glyph);p->setFixedSize(36,32);p->setToolTip(name);p->setAccessibleName(name);
    p->setStyleSheet("font:14pt 'Segoe MDL2 Assets';padding:0px");return p;
@@ -651,7 +769,12 @@ struct Window:QWidget{
   auto browse=icon("Open video",QString(QChar(0xe8e5)));
   auto full=icon("Full screen • Esc to exit",QString(QChar(0xe740)));
   auto left=new QHBoxLayout;left->addWidget(browse);
-  showRefs=new QPushButton("References");showRefs->setCheckable(true);left->addWidget(showRefs);left->addStretch();
+  showRefs=new QPushButton("Sequences");showRefs->setCheckable(true);left->addWidget(showRefs);
+  auto pencil=icon("Review in Photo Lite Fast [M]",QString(QChar(0xe70f)));
+  auto exportFrame=icon("Save visible PNG to Desktop",QString(QChar(0xe74e)));
+  connect(pencil,&QPushButton::clicked,this,[this]{frameReview();});
+  connect(exportFrame,&QPushButton::clicked,this,[this]{desktopFrame();});
+  left->addWidget(pencil);left->addWidget(exportFrame);left->addStretch();
   connect(showRefs,&QPushButton::toggled,&panel,&QWidget::setVisible);
   top->addLayout(left,0,0);top->addWidget(full,0,2,Qt::AlignRight);
   title.setTextFormat(Qt::PlainText);title.setAlignment(Qt::AlignCenter);title.setText("SequenceFastCut");
@@ -670,7 +793,7 @@ struct Window:QWidget{
    auto img=frame.toImage();
    if(img.isNull()){view.clear("Could not convert video frame");return;}
    view.image=img;
-   view.frameKey=QString::number(frame.startTime()>=0?(frame.startTime()+500)/1000:player.position());
+   view.frameKey=QString::number(frame.startTime()>=0?(frame.startTime()+500)/1000:player.position());loadPreview();
    view.update();
   });
   connect(&player,&QMediaPlayer::errorOccurred,this,[this](QMediaPlayer::Error,QString reason){
@@ -731,7 +854,7 @@ struct Window:QWidget{
   button("Name Sequence",[this]{nameSequence();});
   button("Fit to Sequence",[this]{fitSequence();})->setToolTip("Fit In to Out • Shift + F");
   bar->addStretch();
-  button("Review [M]",[this]{frameReview();});
+
   button("Marks",[this]{
    if(view.notes.isEmpty()){status.setText("Use M to annotate a paused frame");return;}
    QList<int> frames;for(auto key:view.notes.keys())frames<<key.toInt();
@@ -758,7 +881,24 @@ struct Window:QWidget{
   sizeMode.addItems({"Auto • up to UHD","1080p • Full + bars","1080p • Fit","UHD • Full + bars","UHD • Fit"});
   bar->addWidget(&sizeMode);bar->addWidget(&codec);bar->addWidget(&quality);bar->addWidget(&handles);bar->addWidget(&audio);bar->addWidget(&gpu);
   root->addWidget(&controls);
-  shots.setSelectionMode(QAbstractItemView::ExtendedSelection);shots.setToolTip("Drag to References • Ctrl + click to pick shots • Shift for a range • R to loop");shots.setViewMode(QListView::IconMode);shots.setWrapping(false);shots.setMovement(QListView::Static);
+  shots.setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(&shots,&QWidget::customContextMenuRequested,this,[this](QPoint pt){
+   auto item=shots.itemAt(pt);if(!item)return;
+   if(!item->isSelected())shots.setCurrentItem(item,QItemSelectionModel::ClearAndSelect);
+   QMenu menu(this);
+   menu.addAction("Merge",[this]{edit(3);});
+   menu.addAction("Split at playhead",[this]{edit(2);});
+   menu.addAction("Loop selection",[this]{cancelReview();loop.setChecked(true);});
+   menu.addSeparator();
+   menu.addAction("Add to Sequences",[this]{
+    showRefs->setChecked(true);
+    for(int i=0;i<shots.count();i++)if(shots.item(i)->isSelected())
+     appendRef(QString("Shot %1").arg(i+1,4,10,QChar('0')),cuts[i],cuts[i+1],{});
+    refs.scrollToBottom();persist();
+   });
+   menu.exec(shots.viewport()->mapToGlobal(pt));
+  });
+  shots.setSelectionMode(QAbstractItemView::ExtendedSelection);shots.setToolTip("Drag to Sequences • Ctrl + click to pick shots • Shift for a range • R to loop");shots.setViewMode(QListView::IconMode);shots.setWrapping(false);shots.setMovement(QListView::Static);
   shots.setFlow(QListView::LeftToRight);shots.setIconSize({144,82});shots.setGridSize({164,112});shots.setFixedHeight(136);
   root->addWidget(&shots);shots.hide();
   auto footer=new QHBoxLayout;root->addLayout(footer);footer->addWidget(&status,1);footer->addWidget(&stop);
@@ -814,6 +954,14 @@ struct Window:QWidget{
   auto w=qobject_cast<QWidget*>(obj);
   if(!w||w->window()!=this||busy)return false;
   auto type=event->type();
+  if(obj==&view&&type==QEvent::Wheel&&!file.isEmpty()){
+   auto wheel=static_cast<QWheelEvent*>(event);int dy=wheel->angleDelta().y();
+   if(!dy)dy=wheel->pixelDelta().y()*3;
+   if((wheelDebt<0&&dy>0)||(wheelDebt>0&&dy<0))wheelDebt=0;
+   wheelDebt+=dy;int ticks=wheelDebt/120;wheelDebt%=120;
+   if(ticks)step(-ticks);
+   wheel->accept();return true;
+  }
   if(obj==&timeline&&type==QEvent::MouseButtonPress&&static_cast<QMouseEvent*>(event)->modifiers().testFlag(Qt::ControlModifier)){
    player.pause();reverse.stop();
   }
@@ -896,6 +1044,7 @@ int main(int argc,char** argv){
      auto named=window.snapshot();named["name"]="Test sequence";
      window.sessions.append(named);window.selectGroup(1);
      window.appendRef("Middle",1000,2000,{});
+     if(window.refs.item(0)->icon().isNull()&&window.shots.item(1)->icon().isNull())window.sidePreview();
      window.refs.setCurrentRow(0);window.playRefs(false,true);
      if(window.shots.count()!=3||window.ranges.size()!=1||window.ranges.first()!=qMakePair(1000,2000)){app.exit(7);return;}
      window.choose(0);window.choose(1);
@@ -914,6 +1063,11 @@ int main(int argc,char** argv){
      if(window.shots.count()!=1||!window.shots.isWrapping()){app.exit(16);return;}
      window.timeline.setValue(1000);window.edit(2);
      if(window.shots.count()!=2||window.cuts.at(1)!=1000){app.exit(17);return;}
+     auto pos=window.timeline.value();
+     QWheelEvent wheel(QPointF(10,10),QPointF(10,10),{},QPoint(0,-120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+     QApplication::sendEvent(&window.view,&wheel);
+     if(window.timeline.value()<=pos){app.exit(21);return;}
+     if(window.visibleFrame().isNull()){app.exit(22);return;}
      window.start=300;window.end=2100;window.fitSequence();
      if(window.timeline.left!=300||window.timeline.span!=1800){app.exit(18);return;}
      FrameReview editor(&window,window.view.image,{},"test");
