@@ -72,6 +72,7 @@ jobs:
           if (!$editor.WaitForExit(25000)) { $editor.Kill(); throw 'Review editor did not start' }
           if (!(Test-Path sample.png.ready)) {throw 'Editor failed to enter review mode'}
           Remove-Item Env:SFC_REVIEW_TEST
+          $env:SFC_TOOLBAR_CAPTURE='1'
           foreach ($codec in 'libx264','libx265') {
             $pix = if ($codec -eq 'libx265') {'yuv420p10le'} else {'yuv420p'}
             portable/media/ffmpeg.exe -v error -f lavfi -i testsrc2=size=640x360:rate=24 -f lavfi -i anullsrc=sample_rate=48000 -c:a pcm_s16le -t 3 -c:v $codec -pix_fmt $pix -preset ultrafast -y "test $codec.mkv"
@@ -84,6 +85,10 @@ jobs:
             $sound = portable/media/ffprobe.exe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "test $codec.mkv.edit.mp4"
             if ($sound -ne 'aac') { throw 'No AAC in edit' }
             Write-Output "Rendered $codec test movie and verified $frames frames plus AAC"
+          }
+          $png = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD/controls.png"))
+          for ($offset=0; $offset -lt $png.Length; $offset+=4000) {
+            Write-Output ("SFC_PREVIEW " + $png.Substring($offset,[Math]::Min(4000,$png.Length-$offset)))
           }
       - uses: actions/upload-artifact@v4
         with:
@@ -98,4 +103,4 @@ jobs:
           if (!$version) { exit 0 }
           $zip = "SequenceFastCut_${version}_Windows_x64_Portable.zip"
           Compress-Archive -Path portable/* -DestinationPath $zip
-          gh release create "v$version" $zip --target $env:GITHUB_SHA --title "SequenceFastCut $version" --notes "Windows x64 portable. Source resolution, export progress, separate folder history, preview and Full HD / UHD Wide and Vertical settings. Extract the entire ZIP and launch SequenceFastCut.exe."
+          gh release create "v$version" $zip --target $env:GITHUB_SHA --title "SequenceFastCut $version" --notes "Windows x64 portable. Compact viewer controls, vector playback icons, centered frame readout and highlighted playback states. Extract the entire ZIP and launch SequenceFastCut.exe."

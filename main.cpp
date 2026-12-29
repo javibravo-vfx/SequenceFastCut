@@ -5,6 +5,45 @@
 #include <QVideoSink>
 #include <QVideoFrame>
 #include "FrameReview.h"
+enum class Glyph {Open, Pencil, Snapshot, Full, First, Previous, Reverse, Play, Next, Last, Pause};
+static QIcon viewerGlyph(Glyph glyph,bool active=false){
+ QPixmap art(64,64);art.fill(Qt::transparent);
+ QPainter p(&art);p.setRenderHint(QPainter::Antialiasing);p.scale(3.2,3.2);
+ QColor ink(active?"#ffae49":"#dedede");
+ p.setPen(QPen(ink,1.55,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+ if(glyph==Glyph::Open){
+  p.drawPolyline(QPolygonF() << QPointF(2,13) << QPointF(2,4) << QPointF(8,4) << QPointF(10,6) << QPointF(17,6) << QPointF(17,9));
+  p.drawPolygon(QPolygonF() << QPointF(2,16) << QPointF(4,9) << QPointF(19,9) << QPointF(17,16));
+ }else if(glyph==Glyph::Pencil){
+  p.drawPolygon(QPolygonF() << QPointF(3,17) << QPointF(4,12) << QPointF(14,2) << QPointF(18,6) << QPointF(8,16));
+  p.drawLine(12,4,16,8);p.drawLine(4,12,8,16);
+ }else if(glyph==Glyph::Snapshot){
+  p.drawPolygon(QPolygonF() << QPointF(2,6) << QPointF(6,6) << QPointF(8,3) << QPointF(12,3) << QPointF(14,6) << QPointF(18,6) << QPointF(18,16) << QPointF(2,16));
+  p.drawEllipse(QPointF(10,10.8),3.1,3.1);
+ }else if(glyph==Glyph::Full){
+  for(int i=0;i<4;++i){
+   p.drawPolyline(QPolygonF() << QPointF(3,8) << QPointF(3,3) << QPointF(8,3));
+   p.translate(20,0);p.rotate(90);
+  }
+ }else{
+  if(glyph==Glyph::First||glyph==Glyph::Previous||glyph==Glyph::Reverse){p.translate(20,0);p.scale(-1,1);}
+  p.setPen(Qt::NoPen);p.setBrush(ink);
+  if(glyph==Glyph::Pause){p.drawRect(5,4,3,12);p.drawRect(12,4,3,12);}
+  else{
+   bool last=glyph==Glyph::First||glyph==Glyph::Last,step=glyph==Glyph::Previous||glyph==Glyph::Next;
+   if(last)p.drawRect(15,4,2,12);
+   if(step)p.drawRect(3,4,2,12);
+   qreal x=last?3:step?7:5;
+   p.drawPolygon(QPolygonF() << QPointF(x,3.8) << QPointF(x+10.5,10) << QPointF(x,16.2));
+  }
+ }
+ p.end();return QIcon(art);
+}
+static QPushButton *viewerButton(QString label,Glyph glyph){
+ auto p=new QPushButton;p->setProperty("compact",true);
+ p->setFixedSize(34,26);p->setToolTip(label);p->setAccessibleName(label);
+ p->setIconSize({18,18});p->setIcon(viewerGlyph(glyph));return p;
+}
 struct Monitor:QWidget{
  QImage image,preview;
  QString reviewRoot,formatLabel;
@@ -58,7 +97,7 @@ struct Timeline:QSlider{
   moveTo(anchor-ratio(down)*span);
  }
  void paintEvent(QPaintEvent*)override{
-  QPainter p(this);p.fillRect(rect(),QColor("#161618"));
+  QPainter p(this);p.fillRect(rect(),QColor("#212121"));
   if(!maximum())return;
   p.setFont(QFont("Segoe UI",8));
   int step=1;
@@ -71,13 +110,17 @@ struct Timeline:QSlider{
   p.fillRect(9,25,extent(),4,QColor("#48484b"));
   if(marks.size()>1){
    int a=qBound(0,px(marks.first()),width()),b=qBound(0,px(marks.last()),width());
-   p.fillRect(a,23,b-a,8,QColor("#24647b"));
+   p.fillRect(a,25,b-a,4,QColor("#58735e"));
   }
   for(int i=0;i<marks.size();i++){
    int x=px(marks[i]);if(x<0||x>width())continue;
-   p.fillRect(x-1,19,2,16,QColor(i==0||i==marks.size()-1?"#ffbf54":"#55d9ff"));
+   p.fillRect(x-1,19,2,16,QColor(i==0||i==marks.size()-1?"#f14e48":"#aaaeb0"));
   }
-  int x=px(value());if(x>=0&&x<width())p.fillRect(x-1,1,2,36,Qt::white);
+  int x=px(value());if(x>=0&&x<width()){
+   p.fillRect(x,15,1,22,QColor("#ffab42"));
+   p.setPen(Qt::NoPen);p.setBrush(QColor("#ffab42"));
+   p.drawPolygon(QPolygon() << QPoint(x-6,15) << QPoint(x+6,15) << QPoint(x,22));
+  }
   p.fillRect(9,40,extent(),4,QColor("#39393c"));
   p.fillRect(9+int(left/maximum()*extent()),40,qMax(3,int(span/maximum()*extent())),4,QColor("#8a959d"));
   if(mode==2){
@@ -343,7 +386,7 @@ struct Window:QWidget{
  }
  bool cropChosen=false;
  void showOptions(){
-  reverse.stop();player.pause();updateOptions();settingsDialog->exec();
+  stopReverse();player.pause();updateOptions();settingsDialog->exec();
  }
 
  QCheckBox *autoplay=nullptr;
@@ -392,7 +435,7 @@ struct Window:QWidget{
  }
  void frameReview(){
   if(file.isEmpty()||view.image.isNull()||view.frameKey.isEmpty())return;
-  reverse.stop();player.pause();
+  stopReverse();player.pause();
   auto key=view.frameKey;
   QString editor=QCoreApplication::applicationDirPath()+"/Review/FrameReview.exe";
   if(!QFileInfo::exists(editor)||view.notes.value(key).isArray()){legacyReview();return;}
@@ -436,7 +479,7 @@ struct Window:QWidget{
  }
  void legacyReview(){
   if(file.isEmpty()||view.image.isNull()||view.frameKey.isEmpty())return;
-  reverse.stop();player.pause();
+  stopReverse();player.pause();
   auto key=view.frameKey;
   FrameReview editor(this,view.image,view.notes.value(key).toArray(),clockText(key.toInt()));
   editor.exec();
@@ -462,7 +505,7 @@ struct Window:QWidget{
   loop.setChecked(on);
   QPixmap art(72,72);art.fill(Qt::transparent);
   QPainter p(&art);p.setRenderHint(QPainter::Antialiasing);p.scale(3,3);
-  QColor ink(on?"#79e4ff":"#d0d1d4");
+  QColor ink(on?"#ffae49":"#d0d1d4");
   p.setPen(QPen(ink,1.9,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
   QPainterPath arrows;
   arrows.moveTo(3,12);arrows.lineTo(3,9);arrows.quadTo(3,5,7,5);arrows.lineTo(19,5);
@@ -549,7 +592,7 @@ struct Window:QWidget{
  }
  void selectGroup(int i){
   if(i<0||i>=sessions.size())return;
-  restoring=true;reverse.stop();cancelReview();player.pause();active=i;
+  restoring=true;stopReverse();cancelReview();player.pause();active=i;
   QSignalBlocker block(groups);groups.clear();
   for(int j=0;j<sessions.size();j++)groups.addItem(j?sessions.at(j).toObject()["name"].toString():"Full movie / New sequence");
   groups.setCurrentIndex(i);
@@ -586,7 +629,7 @@ struct Window:QWidget{
  }
  void nameSequence(){
   if(file.isEmpty())return;
-  player.pause();reverse.stop();bool ok=false;
+  player.pause();stopReverse();bool ok=false;
   QString name=QInputDialog::getText(this,"Name Sequence","Sequence name",QLineEdit::Normal,QString("Sequence %1").arg(sessions.size()),&ok).trimmed();
   if(!ok||clean(name).isEmpty())return;
   if(groups.findText(name,Qt::MatchFixedString)>=0){status.setText("Sequence name already exists");return;}
@@ -616,7 +659,7 @@ struct Window:QWidget{
  }
  void playRefs(bool all,bool repeat=false){
   if(refs.count()==0||file.isEmpty())return;
-  reverse.stop();cancelReview();currentRange=0;
+  stopReverse();cancelReview();currentRange=0;
   for(int i=0;i<refs.count();i++){
    if(!all&&!refs.item(i)->isSelected())continue;
    auto r=refs.item(i)->data(Qt::UserRole).toJsonObject();
@@ -638,7 +681,7 @@ struct Window:QWidget{
  }
  void forward(){
   if(file.isEmpty())return;
-  reverse.stop();
+  stopReverse();
   if(ranges.isEmpty()&&repeatMode!=Off)setRepeat(repeatMode==Selection?Shot:repeatMode);
   if(ranges.isEmpty()){
    if(player.position()<start||player.position()>=end)player.setPosition(start);
@@ -776,7 +819,7 @@ struct Window:QWidget{
  QString exe(QString name){return QCoreApplication::applicationDirPath()+"/media/"+name+".exe";}
  void lock(bool b){
   busy=b;if(!b)QTimer::singleShot(0,this,[this]{sidePreview();});transport.setEnabled(!b);header.setEnabled(!b); controls.setEnabled(!b);stop.setVisible(b);timeline.setEnabled(!b);shots.setEnabled(!b);
-  panel.setEnabled(!b);if(b){reverse.stop();cancelReview();player.pause();++generation;thumb.kill();}
+  panel.setEnabled(!b);if(b){stopReverse();cancelReview();player.pause();++generation;thumb.kill();}
  }
  void finish(QString msg){
   if(exporting){
@@ -812,7 +855,7 @@ struct Window:QWidget{
   }
   proc.start(exe(program),args);
  }
- void seek(int t){reverse.stop();cancelReview();timeline.follow(t);player.pause();timeline.setValue(t);player.setPosition(timeline.value());}
+ void seek(int t){stopReverse();cancelReview();timeline.follow(t);player.pause();timeline.setValue(t);player.setPosition(timeline.value());}
  void preview(int row,int id){
   if(id!=generation||row>=shots.count())return;
   if(thumb.state()!=QProcess::NotRunning){QTimer::singleShot(50,this,[=]{preview(row,id);});return;}
@@ -1027,7 +1070,7 @@ struct Window:QWidget{
   if(file.isEmpty())return;
   int t=timeline.value();
   if(action<=1){
-   player.pause();reverse.stop();
+   player.pause();stopReverse();
    if(active>0){
     persist();auto draft=sessions.at(0).toObject();draft["in"]=0;draft["out"]=duration;draft["detected"]=false;draft["cuts"]=QJsonArray{};sessions[0]=draft;
     selectGroup(0);seek(t);
@@ -1035,7 +1078,7 @@ struct Window:QWidget{
   }
   if(action==0&&t<duration){if(t>=end)end=duration;start=t;} if(action==0&&t<duration)markedIn=true;
   if(action==1&&t>start)end=t; if(action==1&&t>start)markedOut=true;
-  if(action>=2){player.pause();reverse.stop();}
+  if(action>=2){player.pause();stopReverse();}
   if(action==2){
    if(t<=start||t>=end||cuts.contains(t)){status.setText("Split inside a shot, away from a cut");return;}
    cuts<<t;
@@ -1060,7 +1103,7 @@ struct Window:QWidget{
   if(markedIn&&markedOut){markedOut=false;nameSequence();}
  }
  ~Window() override{
-  qApp->removeEventFilter(this);reverse.stop();review.stop();
+  qApp->removeEventFilter(this);refreshTransport={};stopReverse();review.stop();
   for(auto thread:findChildren<QThread*>(QString(),Qt::FindDirectChildrenOnly))thread->wait();
   for(auto obj:findChildren<QObject*>())obj->disconnect(this);
   player.stop();player.setVideoSink(nullptr);player.setAudioOutput(nullptr);
@@ -1068,53 +1111,57 @@ struct Window:QWidget{
  }
  Window(){
   setWindowIcon(QApplication::windowIcon());
-  setWindowTitle("SequenceFastCut   /   0.9.0");resize(1180,740);setAcceptDrops(true);
+  setWindowTitle("SequenceFastCut   /   0.9.1");resize(1180,740);setAcceptDrops(true);
   setStyleSheet(R"(
-  QWidget{background:#1c1c1e;color:#eeeeef;font:9pt 'Segoe UI'}
-  QPushButton,QLineEdit,QSpinBox,QComboBox{background:#242426;border:1px solid #38383b;padding:5px 8px;border-radius:2px;min-height:18px}
-  QPushButton{border-color:transparent}
-  QPushButton:hover,QPushButton:checked,QComboBox:hover{background:#343437;border-color:#49494b}
-  QPushButton:pressed{background:#414144}
-  QPushButton:checked{background:#144960;color:#85e3ff;border-color:#4dc9f0}
-  QPushButton#mute:checked{background:#644625;color:#ffdc94;border-color:#e5a943}
-  QCheckBox::indicator:checked{background:#50cff6;border:2px solid #92e5ff;border-radius:3px}
-  QCheckBox::indicator:unchecked{background:#18181a;border:2px solid #626268;border-radius:3px}
-  QPushButton#primary{color:#65d7ff;border-color:#365666}
-  QWidget:disabled{color:#818184}
-  QListWidget{background:#121214;border:0;outline:0}
-  QListWidget::item:selected{background:#243944;border:1px solid #49caff}
-  QLabel{color:#bdbdc1}
-  QSlider::groove:horizontal{background:#48484b;height:3px}
-  QSlider::sub-page:horizontal{background:#4fcaff}
-  QSlider::handle:horizontal{background:white;width:10px;margin:-4px 0;border-radius:5px}
-  QProgressBar{background:#343639;border:none;border-radius:4px}
-  QProgressBar::chunk{background:#49cdf5;border-radius:4px}
-  QMenu,QComboBox QAbstractItemView{background:#242528;color:#f1f1f3;border:1px solid #44464a;padding:5px;outline:0;selection-background-color:#23516a}
-  QMenu::item{padding:7px 24px 7px 14px;border-radius:3px}
-  QMenu::item:selected{background:#22536b}
-  QMenu::item:disabled{color:#86898e}
-  QMenu::separator{height:1px;background:#414249;margin:5px}
-  QDialog QComboBox,QDialog QSpinBox,QDialog QLineEdit{background:#28292d;border:1px solid #414248;border-radius:4px;padding:6px 9px}
-  QDialog QLineEdit:focus,QDialog QComboBox:focus,QDialog QSpinBox:focus{border-color:#53c8ee}
-  QDialog QPushButton{padding:6px 12px}
-  QScrollBar:horizontal{height:10px;background:#171719}
-  QScrollBar::handle:horizontal{background:#555558;min-width:24px}
+  QWidget{background:#313131;color:#d7d7d7;font:9pt 'Segoe UI'}
+  QLabel{background:transparent;color:#c6c6c6}
+  QPushButton,QLineEdit,QSpinBox,QComboBox{background:#434343;border:1px solid #212121;border-radius:3px;min-height:18px;padding:3px 9px}
+  QPushButton{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #4d4d4d,stop:1 #424242);color:#e0e0e0}
+  QPushButton:hover,QComboBox:hover{background:#565656;border-color:#171717;color:white}
+  QPushButton:focus{border-color:#797979}
+  QPushButton:pressed{background:#252525;border-color:#171717}
+  QPushButton:checked,QPushButton[playing="true"]{background:#55432f;color:#ffb553;border-color:#bc843e}
+  QPushButton#mute:checked{background:#754521;color:#ffce84;border-color:#e5973f}
+  QPushButton[compact="true"]{padding:0px;border-radius:2px}
+  QPushButton[edge="true"]{color:#ff6762;font:600 10pt 'Segoe UI'}
+  QPushButton#primary{background:#49555a;border-color:#1c2529;color:#d1f2fc}
+  QPushButton#primary:hover{background:#586c73;border-color:#73b6d4}
+  QPushButton#primary:pressed{background:#263a40}
+  QPushButton:disabled,QComboBox:disabled{color:#888;background:#363636;border-color:#2c2c2c}
+  QLineEdit,QSpinBox{background:#242424;border-color:#1a1a1a;selection-background-color:#875727}
+  QCheckBox::indicator{width:12px;height:12px;border-radius:2px;background:#222;border:1px solid #161616}
+  QCheckBox::indicator:checked{background:#e49b45;border:2px solid #563e24;width:10px;height:10px}
+  QListWidget{background:#232323;border:1px solid #1d1d1d;outline:0}
+  QListWidget::item:selected{background:#594530;color:#ffe4c2;border:1px solid #d38a36}
+  QLabel#frameReadout{font:600 10pt 'Consolas';color:#ffad4a;background:#292929;border:1px solid #222;border-radius:2px}
+  QSlider::groove:horizontal{background:#1d1d1d;height:4px}
+  QSlider::sub-page:horizontal{background:#868686}
+  QSlider::handle:horizontal{background:#dedede;width:7px;margin:-5px 0;border-radius:1px}
+  QSlider::handle:horizontal:hover{background:#ffb051}
+  QProgressBar{background:#242424;border:none;border-radius:2px}
+  QProgressBar::chunk{background:#5abeda;border-radius:2px}
+  QMenu,QComboBox QAbstractItemView{background:#383838;color:#e1e1e1;border:1px solid #171717;padding:3px;outline:0;selection-background-color:#655038}
+  QMenu::item{padding:5px 22px 5px 13px}
+  QMenu::item:selected{background:#655038;color:#ffcb8d}
+  QMenu::item:disabled{color:#888}
+  QMenu::separator{height:1px;background:#232323;margin:4px}
+  QDialog QComboBox,QDialog QSpinBox,QDialog QLineEdit{padding:5px 8px}
+  QDialog QLineEdit:focus,QDialog QComboBox:focus,QDialog QSpinBox:focus{border-color:#d79442}
+  QDialog QPushButton{padding:5px 12px}
+  QScrollBar:horizontal{height:10px;background:#202020}
+  QScrollBar::handle:horizontal{background:#565656;min-width:24px}
   )");
   auto dark=reinterpret_cast<long (__stdcall *)(void*,unsigned long,const void*,unsigned long)>(QLibrary::resolve("dwmapi","DwmSetWindowAttribute"));
   int yes=1;if(dark)dark(reinterpret_cast<void*>(winId()),20,&yes,sizeof(yes));
   auto root=new QVBoxLayout(this);root->setContentsMargins(6,3,6,4);root->setSpacing(4);
   auto top=new QGridLayout(&header);top->setContentsMargins(0,1,0,2);
   top->setColumnStretch(0,1);top->setColumnStretch(2,1);top->setColumnMinimumWidth(2,236);
-  auto icon=[](QString name,QString glyph){
-   auto p=new QPushButton(glyph);p->setFixedSize(36,32);p->setToolTip(name);p->setAccessibleName(name);
-   p->setStyleSheet("font:14pt 'Segoe MDL2 Assets';padding:0px");return p;
-  };
-  auto browse=icon("Open video",QString(QChar(0xe8e5)));
-  auto full=icon("Full screen • Esc to exit",QString(QChar(0xe740)));
-  auto left=new QHBoxLayout;left->addWidget(browse);
+  auto browse=viewerButton("Open video",Glyph::Open);
+  auto full=viewerButton("Full screen • Esc to exit",Glyph::Full);
+  auto left=new QHBoxLayout;left->setSpacing(2);left->addWidget(browse);
   showRefs=new QPushButton("Sequences");showRefs->setCheckable(true);left->addWidget(showRefs);
-  auto pencil=icon("Review in Photo Lite Fast [M]",QString(QChar(0xe70f)));
-  auto exportFrame=icon("Save visible PNG to Desktop",QString(QChar(0xe74e)));
+  auto pencil=viewerButton("Review in Photo Lite Fast [M]",Glyph::Pencil);
+  auto exportFrame=viewerButton("Save visible PNG to Desktop",Glyph::Snapshot);
   connect(pencil,&QPushButton::clicked,this,[this]{frameReview();});
   connect(exportFrame,&QPushButton::clicked,this,[this]{desktopFrame();});
   left->addWidget(pencil);left->addWidget(exportFrame);left->addStretch();
@@ -1148,30 +1195,50 @@ struct Window:QWidget{
   });
   player.setAudioOutput(&speaker);
   auto middle=new QHBoxLayout;root->addLayout(middle,1);auto cinema=new QVBoxLayout;cinema->setSpacing(3);middle->addLayout(cinema,1);
-  cinema->addWidget(&view,1);cinema->addWidget(&transport);setupRefs();middle->addWidget(&panel);root->addWidget(&timeline);
+  cinema->addWidget(&view,1);cinema->addWidget(&timeline);cinema->addWidget(&transport);setupRefs();middle->addWidget(&panel);
   auto rows=new QVBoxLayout(&controls);rows->setContentsMargins(0,0,0,0);
-  auto bar=new QHBoxLayout(&transport);bar->setContentsMargins(0,2,0,2);bar->setSpacing(4);bar->addStretch();
+  auto bar=new QHBoxLayout(&transport);bar->setContentsMargins(0,0,0,2);bar->setSpacing(1);bar->addStretch();
   auto button=[&](QString label,auto fn){
    auto p=new QPushButton(label);bar->addWidget(p);connect(p,&QPushButton::clicked,this,fn);return p;
   };
   connect(browse,&QPushButton::clicked,this,[this]{open(QFileDialog::getOpenFileName(this,"Open video",directory("movie"),"Video (*.mkv *.mp4 *.mov *.m4v *.avi)"));});
-  auto back=icon("Back to In",{});back->setIcon(style()->standardIcon(QStyle::SP_MediaSkipBackward));bar->addWidget(back);
-  connect(back,&QPushButton::clicked,this,[this]{seek(start);});
-  auto rewind=icon("Reverse [J]",{});rewind->setIcon(style()->standardIcon(QStyle::SP_MediaSeekBackward));bar->addWidget(rewind);
-  connect(rewind,&QPushButton::clicked,this,[this]{if(!file.isEmpty())jog(-1);});
-  auto previous=icon("Previous frame",QString(QChar(0xe76b)));bar->addWidget(previous);
-  connect(previous,&QPushButton::clicked,this,[this]{if(!file.isEmpty())step(-1);});
-  auto play=icon("Play",QString(QChar(0xe768)));bar->addWidget(play);
-  connect(play,&QPushButton::clicked,this,[this]{forward();});
-  auto pause=icon("Pause [K]",QString(QChar(0xe769)));bar->addWidget(pause);
-  connect(pause,&QPushButton::clicked,this,[this]{resetSpeed();player.pause();});
-  auto next=icon("Next frame",QString(QChar(0xe76c)));bar->addWidget(next);
-  connect(next,&QPushButton::clicked,this,[this]{if(!file.isEmpty())step(1);});
-  auto last=icon("End of sequence",{});last->setIcon(style()->standardIcon(QStyle::SP_MediaSkipForward));bar->addWidget(last);
-  connect(last,&QPushButton::clicked,this,[this]{if(!file.isEmpty())seek(qMax(start,end-qRound(1000/fps)));});
-  loop.setCheckable(true);loop.setFixedSize(40,32);loop.setIconSize(QSize(23,23));
-  loop.setStyleSheet("QPushButton{padding:0px} QPushButton:checked{background:#144960;border:1px solid #4fcaff}");
-  bar->addWidget(&loop);drawRepeat();
+  loop.setCheckable(true);loop.setFixedSize(34,26);loop.setIconSize(QSize(19,19));
+  loop.setProperty("compact",true);bar->addWidget(&loop);drawRepeat();bar->addSpacing(5);
+  auto edge=[&](QString label,int action){
+   auto b=button(label,[this,action]{edit(action);});
+   b->setProperty("compact",true);b->setProperty("edge",true);b->setFixedSize(23,26);
+   b->setToolTip(action?"Set Out [O]":"Set In [I]");
+  };
+  edge("I",0);
+  auto keyButton=[&](QString label,Glyph glyph,auto fn){
+   auto b=viewerButton(label,glyph);bar->addWidget(b);
+   connect(b,&QPushButton::clicked,this,fn);return b;
+  };
+  keyButton("Back to In",Glyph::First,[this]{seek(start);});
+  keyButton("Previous frame [Left]",Glyph::Previous,[this]{if(!file.isEmpty())step(-1);});
+  auto rewind=keyButton("Reverse [J]",Glyph::Reverse,[this]{if(!file.isEmpty())jog(-1);});
+  auto counter=new QLabel("0");counter->setObjectName("frameReadout");counter->setAlignment(Qt::AlignCenter);
+  counter->setFixedSize(76,26);counter->setToolTip("Frame from movie start • zero-based, estimated at the average frame rate");
+  bar->addWidget(counter);
+  connect(&timeline,&QSlider::valueChanged,this,[this,counter](int ms){counter->setText(QString::number(qRound64(ms*fps/1000.)));});
+  auto play=keyButton("Play [L]",Glyph::Play,[this]{forward();});
+  keyButton("Next frame [Right]",Glyph::Next,[this]{if(!file.isEmpty())step(1);});
+  keyButton("End of sequence",Glyph::Last,[this]{if(!file.isEmpty())seek(qMax(start,end-qRound(1000/fps)));});
+  edge("O",1);bar->addSpacing(5);
+  auto pause=keyButton("Pause [K]",Glyph::Pause,[this]{resetSpeed();player.pause();});
+  auto refreshButtons=[this,play,rewind,pause]{
+   auto indicate=[](QPushButton* b,Glyph glyph,bool active){
+    if(b->property("playing").toBool()==active)return;
+    b->setProperty("playing",active);b->setIcon(viewerGlyph(glyph,active));
+    b->style()->unpolish(b);b->style()->polish(b);b->update();
+   };
+   indicate(rewind,Glyph::Reverse,reverse.isActive());
+   indicate(play,Glyph::Play,player.isPlaying()&&!reverse.isActive());
+   indicate(pause,Glyph::Pause,player.playbackState()==QMediaPlayer::PausedState&&!reverse.isActive());
+  };
+  connect(&player,&QMediaPlayer::playbackStateChanged,this,refreshButtons);
+  connect(&reverse,&QTimer::timeout,this,refreshButtons);
+  refreshTransport=refreshButtons;
   connect(&loop,&QPushButton::clicked,this,[this]{cycleRepeat();});
   loop.setContextMenuPolicy(Qt::CustomContextMenu);
   connect(&loop,&QWidget::customContextMenuRequested,this,[this](QPoint pt){
@@ -1184,8 +1251,8 @@ struct Window:QWidget{
   review.setTimerType(Qt::PreciseTimer);review.setInterval(10);
   connect(&review,&QTimer::timeout,this,[this]{advanceReview();});
   bar->addStretch();
-  bar=new QHBoxLayout;rows->addLayout(bar);bar->setSpacing(4);
-  info.setText("00:00:00.000");bar->addWidget(&info);bar->addSpacing(6);
+  bar=new QHBoxLayout;rows->addLayout(bar);bar->setSpacing(2);
+  info.setStyleSheet("background:#242424;border:1px solid #1d1d1d;padding:4px 8px;font:9pt Consolas;color:#ddd");info.setText("00:00:00.000");bar->addWidget(&info);bar->addSpacing(6);
   speed=new QComboBox;speed->addItems({"1×","0.5×","0.25×"});bar->addWidget(speed);
   connect(speed,&QComboBox::currentIndexChanged,this,[this](int i){player.setPlaybackRate(i==0?1.:i==1?.5:.25);});
   auto mute=new QPushButton("Mute");mute->setObjectName("mute");mute->setCheckable(true);bar->addWidget(mute);
@@ -1194,8 +1261,8 @@ struct Window:QWidget{
   mute->setToolTip("Mute preview only");
   bar->addStretch();
   QStringList labels={"In [I]","Out [O]","Split [S]","Merge","Move cut"};
-  for(int i=0;i<5;i++)button(labels[i],[=]{edit(i);});
-  button("Name Sequence",[this]{nameSequence();});
+  for(int i=2;i<5;i++)button(labels[i],[=]{edit(i);});
+  bar->addSpacing(6);button("Name Sequence",[this]{nameSequence();});
   button("Fit to Sequence",[this]{fitSequence();})->setToolTip("Fit In to Out • Shift + F");
   bar->addStretch();
 
@@ -1227,7 +1294,7 @@ struct Window:QWidget{
    QMenu menu(this);
    menu.addAction("Merge",[this]{edit(3);});
    menu.addAction("Split at playhead",[this]{edit(2);});
-   menu.addAction("Loop selection",[this]{reverse.stop();cancelReview();startReview();});
+   menu.addAction("Loop selection",[this]{stopReverse();cancelReview();startReview();});
    menu.addSeparator();
    menu.addAction("Add to Sequences",[this]{
     showRefs->setChecked(true);
@@ -1251,10 +1318,10 @@ struct Window:QWidget{
   connect(&reverse,&QTimer::timeout,this,[this]{
    int pos=qMax(start,base+int(elapsed.elapsed()*shuttle));
    timeline.setValue(pos);timeline.follow(pos);player.setPosition(pos);
-   if(pos<=start)reverse.stop();
+   if(pos<=start)stopReverse();
   });
   connect(&shots,&QListWidget::itemDoubleClicked,this,[this](QListWidgetItem* item){
-   reverse.stop();cancelReview();
+   stopReverse();cancelReview();
    shots.setCurrentItem(item,QItemSelectionModel::ClearAndSelect);
    startReview();view.setFocus();
   });
@@ -1268,14 +1335,16 @@ struct Window:QWidget{
  }
  QComboBox *speed=nullptr;
  QTimer reverse;
+ std::function<void()> refreshTransport;
+ void stopReverse(){reverse.stop();if(refreshTransport)refreshTransport();}
  QElapsedTimer elapsed;
  int base=0,shuttle=0;
  void resetSpeed(){
-  reverse.stop();shuttle=0;player.setPlaybackRate(1.);
+  stopReverse();shuttle=0;player.setPlaybackRate(1.);
   speed->setCurrentIndex(0);
  }
  void toggle(){
-  if(reverse.isActive()||player.isPlaying()){reverse.stop();player.pause();shuttle=0;}
+  if(reverse.isActive()||player.isPlaying()){stopReverse();player.pause();shuttle=0;}
   else forward();
  }
  void step(int dir){
@@ -1287,7 +1356,7 @@ struct Window:QWidget{
   int rate=dir*shuttle>0?qMin(4,std::abs(shuttle)*2):1;
   resetSpeed();shuttle=dir*rate;
   if(dir<0){
-   cancelReview();player.pause();base=timeline.value();if(base<=start||base>end)base=end;elapsed.start();reverse.start(40);
+   cancelReview();player.pause();base=timeline.value();if(base<=start||base>end)base=end;elapsed.start();reverse.start(40);refreshTransport();
   }else{
    player.setPlaybackRate(rate);forward();
   }
@@ -1305,7 +1374,7 @@ struct Window:QWidget{
    wheel->accept();return true;
   }
   if(obj==&timeline&&type==QEvent::MouseButtonPress&&static_cast<QMouseEvent*>(event)->modifiers().testFlag(Qt::ControlModifier)){
-   player.pause();reverse.stop();
+   player.pause();stopReverse();
   }
   if(type==QEvent::DragEnter||type==QEvent::DragMove||type==QEvent::Drop){
    auto d=static_cast<QDropEvent*>(event);
@@ -1378,6 +1447,12 @@ int main(int argc,char** argv){
      window.shots.selectAll();
      window.shots.itemDoubleClicked(window.shots.item(1));
      if(!window.loop.isChecked()||window.ranges.size()!=1||window.ranges.first()!=qMakePair(1000,2000)){app.exit(5);return;}
+     if(qEnvironmentVariableIsSet("SFC_TOOLBAR_CAPTURE")){
+      window.layout()->activate();
+      int y=window.timeline.mapTo(&window,QPoint()).y();
+      int h=window.controls.geometry().bottom()-y+2;
+      if(h<80||!window.grab(QRect(0,y,window.width(),h)).save("controls.png")){app.exit(34);return;}
+     }
      window.timeline.down=window.timeline.width()/2;
      window.timeline.anchor=window.timeline.at(window.timeline.down);
      window.timeline.zoom(500);
