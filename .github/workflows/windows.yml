@@ -18,6 +18,11 @@ jobs:
           cache: true
       - name: Build and deploy
         run: |
+          $png = [Convert]::FromBase64String((Get-Content icon.png.b64 -Raw))
+          $header = [byte[]](0,0,1,0,1,0,0,0,0,0,1,0,32,0)
+          [IO.File]::WriteAllBytes("$PWD/app.ico", [byte[]]($header + [BitConverter]::GetBytes([int]$png.Length) + [BitConverter]::GetBytes([int]22) + $png))
+          '1 ICON "app.ico"' | Set-Content app.rc -Encoding ascii
+          'target_sources(SequenceFastCut PRIVATE app.rc)' | Add-Content CMakeLists.txt
           cmake -S . -B build -A x64
           cmake --build build --config Release
           mkdir portable
@@ -57,4 +62,4 @@ jobs:
           if (!$version) { exit 0 }
           $zip = "SequenceFastCut_${version}_Windows_x64_Portable.zip"
           Compress-Archive -Path portable/* -DestinationPath $zip
-          gh release create "v$version" $zip --target $env:GITHUB_SHA --title "SequenceFastCut $version" --notes "Windows x64 portable. Updated MKV preview and shared FFmpeg tools. Extract the entire ZIP and launch SequenceFastCut.exe. Choose Full + bars or Fit in Full HD or UHD. H.264 for SDR compatibility, HEVC for 10-bit output."
+          gh release create "v$version" $zip --target $env:GITHUB_SHA --title "SequenceFastCut $version" --notes "Windows x64 portable. Drop videos on the viewer. Ctrl-drag zooms, F fits, J/K/L shuttle and double-click loops a shot. Extract the entire ZIP and launch SequenceFastCut.exe. Choose Full + bars or Fit in Full HD or UHD. H.264 for SDR compatibility, HEVC for 10-bit output."
