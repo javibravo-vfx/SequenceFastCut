@@ -1,0 +1,36 @@
+name: Windows portable
+on:
+  workflow_dispatch:
+  push:
+    paths: ['main.cpp', 'CMakeLists.txt']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - name: Build and deploy
+        run: |
+          cmake -S . -B build -A x64
+          cmake --build build --config Release
+          mkdir portable
+          Copy-Item build/Release/SequenceFastCut.exe portable
+          windeployqt --release --no-translations portable/SequenceFastCut.exe
+          if ($LASTEXITCODE) {exit 1}
+          Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile tools.zip
+          Expand-Archive tools.zip tools
+          Copy-Item tools/*/bin/ffmpeg.exe,tools/*/bin/ffprobe.exe portable
+          Copy-Item tools/*/LICENSE* portable
+          portable/ffmpeg.exe -version
+          portable/ffprobe.exe -version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SequenceFastCut-win64
+          path: portable/
