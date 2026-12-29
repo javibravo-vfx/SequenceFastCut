@@ -45,6 +45,7 @@ struct Timeline:QSlider{
  }
 };
 struct Window:QWidget{
+ QWidget controls,header,options;
  Monitor view;
  QVideoSink sink;
  QAudioOutput speaker;
@@ -167,13 +168,11 @@ struct Window:QWidget{
  QMediaPlayer player;
  Timeline timeline;
  QLabel info,status,title;
- QWidget header,options;
  QListWidget shots;
  QLineEdit film,seq;
  QComboBox codec,quality,sizeMode;
  QCheckBox audio{"Audio"},gpu{"NVENC"};
  QSpinBox sensitivity,handles;
- QWidget controls;
  QProcess proc,thumb;
  QPushButton stop{"Stop"};
  QString file,folder,tmp,out;
@@ -326,6 +325,12 @@ struct Window:QWidget{
    else return;
   }
   refresh();
+ }
+ ~Window() override{
+  review.stop();
+  for(auto obj:findChildren<QObject*>())obj->disconnect(this);
+  player.stop();player.setVideoSink(nullptr);player.setAudioOutput(nullptr);
+  for(auto p:{&proc,&thumb})if(p->state()!=QProcess::NotRunning){p->kill();p->waitForFinished(2000);}
  }
  Window(){
   setWindowTitle("SequenceFastCut   /   0.3.1");resize(1180,740);setAcceptDrops(true);
