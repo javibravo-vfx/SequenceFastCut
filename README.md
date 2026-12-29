@@ -5,7 +5,7 @@
 
 A portable Windows viewer for movie references, shot review and MP4 export.
 
-**[Download SequenceFastCut 0.5.2 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.5.2/SequenceFastCut_0.5.2_Windows_x64_Portable.zip)**
+**[Download SequenceFastCut 0.6.0 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.6.0/SequenceFastCut_0.6.0_Windows_x64_Portable.zip)**
 
 Extract the whole archive and run SequenceFastCut.exe.
 
@@ -22,16 +22,26 @@ Extract the whole archive and run SequenceFastCut.exe.
 | Zoom to an interval | Ctrl + drag across the timeline and release |
 | Zoom around pointer | Scroll wheel |
 | Pan | Middle drag or drag the lower overview strip |
+| Fit In to Out | Shift + F |
+| Split at playhead | S |
+| Open or close frame review | M |
+| Show or hide review marks | Shift + M |
 | Fit whole movie | F or double-click timeline |
 
 Reverse playback uses successive seeks. Smoothness depends on the source and keyframe interval.
+
+## Frame review
+
+Press **M** to pause on the displayed frame. Use B for pen, S for smooth strokes, A for arrows, L for lines, R for rectangles, O for ellipses, T for text and N for numbered notes. Hold Shift when choosing a drawing shortcut for dashed strokes. Pick a color and stroke width. V selects and moves a mark, Delete removes it and X erases. Ctrl+Z and Ctrl+Y undo and redo. Use the wheel to zoom and middle drag to pan.
+
+Close with M or Done. The session stores editable annotations at the frame timestamp. **Marks** jumps to a reviewed frame. **Copy** and **Export PNG** include annotations at the original decoded frame size. Video exports remain clean.
 
 ## Named sequences and references
 
 1. Mark In and Out with I and O. Name the sequence when prompted. The References panel opens with your sequence selected. Use **Name Sequence** to save a range later.
 2. Click **Detect shots**. Start with 75% sensitivity and adjust for your footage. Each thumbnail shows the first frame. Double-click a thumbnail to loop it.
 3. Drag shots into **References** and name them. These are independent ranges. Reviewing one keeps your original cuts on screen. Redetecting does not move saved references.
-4. Ctrl or Shift select entries. **Play selected** plays them once in list order. **Loop selected** repeats them. Double-click one entry to loop it. Scrub to return to the movie.
+4. Ctrl or Shift select entries. **Play selected** plays them once in list order. **Loop selected** repeats them. With **Autoplay** enabled, click a reference to play it. With Autoplay off, click to cue it. Toggle Loop to repeat the playing selection or let it finish. Scrub to return to the movie.
 5. **Export selected** writes one MP4 per selected reference using its list number. **Export MP4** writes every shot in the active sequence. Choose encoding settings in **Options**.
 6. Switch sequences in the dropdown. Choose **Full movie** before marking another range. The app keeps a local JSON session per movie path in Windows local application data. **Save list** exports all sequences and references. **Load list** replaces the current session. Open the matching movie first.
 
@@ -39,7 +49,7 @@ Reverse playback uses successive seeks. Smoothness depends on the source and key
 
 1. Drop a local MKV, MP4 or MOV. Pause and set In and Out (exclusive). I / O work outside text fields. Arrow stepping uses the average frame duration and is approximate.
 2. Detect shots. Raise sensitivity for missed cuts. Detection replaces manual edits. Flashes can cause extra cuts and gradual transitions can be missed.
-3. Click a thumbnail to seek. Merge removes its starting cut. Move cut places that boundary at the playhead. + Cut splits at the playhead.
+3. Click a thumbnail to seek. Shift-select adjacent shots and choose **Merge** to combine them. With one shot selected, Merge removes its starting cut. **Grid** switches between one row and a scrolling grid. Move cut places that boundary at the playhead. **Split** cuts at the playhead.
 4. Check the movie and sequence names. Export into an empty folder. Example output is `pelicula_secuencia_toma_0001.mp4`. Handles extend both ends in frames, including beyond the selection where possible. Stop keeps completed files.
 
 ## Output
