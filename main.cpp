@@ -30,6 +30,28 @@ struct Timeline:QSlider{
 struct Window:QWidget{
  QVideoWidget view;
  QAudioOutput speaker;
+ QPushButton loop{"Loop"};
+ QTimer review;
+ QList<QPair<int,int>> ranges;
+ int currentRange=0;
+ void startReview(){
+  ranges.clear();currentRange=0;
+  if(!loop.isChecked()||busy||file.isEmpty()||cuts.size()<2)return;
+  for(int i=0;i<shots.count();i++)if(shots.item(i)->isSelected()){
+   if(!ranges.isEmpty()&&ranges.last().second==cuts[i])ranges.last().second=cuts[i+1];
+   else ranges.append(qMakePair(cuts[i],cuts[i+1]));
+  }
+  if(ranges.isEmpty())ranges.append(qMakePair(start,end));
+  player.setPosition(ranges.first().first);player.play();
+ }
+ void advanceReview(){
+  if(ranges.isEmpty()||busy)return;
+  bool eof=player.mediaStatus()==QMediaPlayer::EndOfMedia;
+  if(!eof&&(!player.isPlaying()||player.position()<ranges[currentRange].second))return;
+  currentRange=(currentRange+1)%ranges.size();
+  player.setPosition(ranges[currentRange].first);
+  if(eof)player.play();
+ }
  QMediaPlayer player;
  Timeline timeline;
  QLabel info,status,title;
@@ -52,7 +74,7 @@ struct Window:QWidget{
  QString exe(QString name){return QCoreApplication::applicationDirPath()+"/"+name+".exe";}
  void lock(bool b){
   busy=b;header.setEnabled(!b); controls.setEnabled(!b);stop.setVisible(b);timeline.setEnabled(!b);shots.setEnabled(!b);
-  if(b){player.pause();++generation;thumb.kill();}
+  if(b){loop.setChecked(false);player.pause();++generation;thumb.kill();}
  }
  void finish(QString msg){
   lock(false);status.setText(msg.left(160));
@@ -67,7 +89,7 @@ struct Window:QWidget{
   });
   proc.start(exe(program),args);
  }
- void seek(int t){player.pause();timeline.setValue(t);player.setPosition(timeline.value());}
+ void seek(int t){loop.setChecked(false);player.pause();timeline.setValue(t);player.setPosition(timeline.value());}
  void preview(int row,int id){
   if(id!=generation||row>=shots.count())return;
   if(thumb.state()!=QProcess::NotRunning){QTimer::singleShot(50,this,[=]{preview(row,id);});return;}
@@ -81,6 +103,7 @@ struct Window:QWidget{
   thumb.start(exe("ffmpeg"),{"-v","error","-ss",seconds((cuts[row]+cuts[row+1])/2),"-i",file,"-frames:v","1","-vf","scale=144:-2","-c:v","mjpeg","-f","image2pipe","-"});
  }
  void refresh(bool pics=true){
+  loop.setChecked(false);
   cuts.removeIf([&](int n){return n<=start||n>=end;});
   cuts<<start<<end;std::sort(cuts.begin(),cuts.end());
   shots.setVisible(pics);timeline.marks=cuts;timeline.update();shots.clear();
@@ -187,7 +210,7 @@ struct Window:QWidget{
   refresh();
  }
  Window(){
-  setWindowTitle("SequenceFastCut   /   0.2.0");resize(1050,740);setAcceptDrops(true);
+  setWindowTitle("SequenceFastCut   /   0.2.1");resize(1180,740);setAcceptDrops(true);
   setStyleSheet(R"(
   QWidget{background:#1c1c1e;color:#eeeeef;font:9pt 'Segoe UI'}
   QPushButton,QLineEdit,QSpinBox,QComboBox{background:#242426;border:1px solid #38383b;padding:5px 8px;border-radius:2px;min-height:18px}
@@ -233,6 +256,20 @@ struct Window:QWidget{
   auto play=icon("Play / Pause",QString(QChar(0xe768)));bar->addWidget(play);
   connect(play,&QPushButton::clicked,this,[this]{toggle();});
   connect(&player,&QMediaPlayer::playbackStateChanged,this,[play](QMediaPlayer::PlaybackState state){play->setText(QString(QChar(state==QMediaPlayer::PlayingState?0xe769:0xe768)));});
+  loop.setCheckable(true);loop.setToolTip("Loop selected shots in order • No selection = In to Out • L");
+  loop.setStyleSheet("QPushButton:checked{background:#144960;color:#7fddff;border:1px solid #4fcaff}");
+  bar->addWidget(&loop);
+  connect(&loop,&QPushButton::toggled,this,[this](bool on){
+   if(on&&file.isEmpty()){loop.setChecked(false);return;}
+   if(on)review.start();else review.stop();
+   startReview();
+  });
+  review.setTimerType(Qt::PreciseTimer);review.setInterval(10);
+  connect(&review,&QTimer::timeout,this,[this]{advanceReview();});
+  auto speed=new QComboBox;speed->addItems({"1×","0.5×","0.25×"});bar->addWidget(speed);
+  connect(speed,&QComboBox::currentIndexChanged,this,[this](int i){player.setPlaybackRate(i==0?1.:i==1?.5:.25);});
+  auto mute=button("Mute",[this]{speaker.setMuted(!speaker.isMuted());});mute->setCheckable(true);
+  mute->setToolTip("Mute preview only");
   info.setText("00:00:00.000");bar->addWidget(&info);bar->addStretch();
   QStringList labels={"In [I]","Out [O]","+ Cut","Merge","Move cut"};
   for(int i=0;i<5;i++)button(labels[i],[=]{edit(i);});
@@ -248,13 +285,14 @@ struct Window:QWidget{
   sizeMode.addItems({"Auto • up to UHD","1080p • Full + bars","1080p • Fit","UHD • Full + bars","UHD • Fit"});
   bar->addWidget(&sizeMode);bar->addWidget(&codec);bar->addWidget(&quality);bar->addWidget(&handles);bar->addWidget(&audio);bar->addWidget(&gpu);
   root->addWidget(&controls);
-  shots.setViewMode(QListView::IconMode);shots.setWrapping(false);shots.setMovement(QListView::Static);
+  shots.setSelectionMode(QAbstractItemView::ExtendedSelection);shots.setToolTip("Ctrl + click to pick shots • Shift for a range • L to loop");shots.setViewMode(QListView::IconMode);shots.setWrapping(false);shots.setMovement(QListView::Static);
   shots.setIconSize({144,82});shots.setGridSize({164,112});shots.setFixedHeight(136);
   root->addWidget(&shots);shots.hide();
   auto footer=new QHBoxLayout;root->addLayout(footer);footer->addWidget(&status,1);footer->addWidget(&stop);
   stop.hide();status.setMinimumWidth(0);status.setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);status.setText("Drop an MKV, MP4 or MOV here");
   connect(&stop,&QPushButton::clicked,this,[this]{busy=false;proc.kill();proc.waitForFinished(1500);if(!tmp.isEmpty())QFile::remove(tmp);finish("Stopped");});
-  connect(&shots,&QListWidget::itemClicked,this,[this](QListWidgetItem* item){seek(cuts[shots.row(item)]);});
+  connect(&shots,&QListWidget::itemSelectionChanged,this,[this]{if(loop.isChecked())startReview();});
+  connect(&shots,&QListWidget::itemClicked,this,[this](QListWidgetItem* item){if(!loop.isChecked())seek(cuts[shots.row(item)]);});
   connect(&timeline,&QSlider::sliderMoved,this,[this](int v){seek(v);});
   connect(&player,&QMediaPlayer::positionChanged,this,[this](qint64 t){
    if(!timeline.isSliderDown())timeline.setValue(int(t));
@@ -265,6 +303,7 @@ struct Window:QWidget{
  void keyPressEvent(QKeyEvent* e) override{
   if(busy)return;
   switch(e->key()){
+   case Qt::Key_L:loop.toggle();break;
    case Qt::Key_I:edit(0);break;
    case Qt::Key_O:edit(1);break;
    case Qt::Key_Space:toggle();break;
