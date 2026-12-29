@@ -91,6 +91,46 @@ struct Timeline:QSlider{
   down=int(e->position().x());anchor=at(down);zoom(span*std::exp2(-e->angleDelta().y()/240.));e->accept();
  }
 };
+static constexpr auto shotMime="application/x-sequencefastcut-shot";
+struct ShotStrip:QListWidget{
+ QPoint from;
+ int pressedRow=-1;
+ void mousePressEvent(QMouseEvent* event)override{
+  from=event->position().toPoint();pressedRow=indexAt(event->position().toPoint()).row();
+  QListWidget::mousePressEvent(event);
+ }
+ void mouseMoveEvent(QMouseEvent* e)override{
+  if(pressedRow>=0&&(e->buttons()&Qt::LeftButton)){
+   if((e->position().toPoint()-from).manhattanLength()>=QApplication::startDragDistance()){
+    startDrag(Qt::CopyAction);pressedRow=-1;
+   }
+   return;
+  }
+  QListWidget::mouseMoveEvent(e);
+ }
+ void startDrag(Qt::DropActions)override{
+  if(pressedRow<0||pressedRow>=count())return;
+  auto drag=new QDrag(this);
+  auto mime=new QMimeData;
+  mime->setData(shotMime,QByteArray::number(pressedRow));drag->setMimeData(mime);
+  drag->setPixmap(item(pressedRow)->icon().pixmap(120,72));
+  drag->exec(Qt::CopyAction);drag->deleteLater();
+ }
+};
+struct ReferenceList:QListWidget{
+ std::function<void(int)> receive;
+ bool accepts(QDropEvent* e){
+  if(!e->mimeData()->hasFormat(shotMime)||!e->source()||!receive)return false;
+  e->setDropAction(Qt::CopyAction);e->accept();return true;
+ }
+ void dragEnterEvent(QDragEnterEvent* e)override{if(accepts(e))setStyleSheet(styleSheet()+" QListWidget{border:1px solid #56cfff}");}
+ void resetBorder(){setStyleSheet(styleSheet().section(" QListWidget{border:",0,0));}
+ void dragMoveEvent(QDragMoveEvent* e)override{accepts(e);}
+ void dragLeaveEvent(QDragLeaveEvent* e)override{resetBorder();e->accept();}
+ void dropEvent(QDropEvent* e)override{
+  resetBorder();if(accepts(e))receive(e->mimeData()->data(shotMime).toInt());
+ }
+};
 struct Window:QWidget{
  QWidget controls,header,options;
  Monitor view;
@@ -101,7 +141,7 @@ struct Window:QWidget{
  QList<QPair<int,int>> ranges;
  int currentRange=0;
  QWidget panel;
- QListWidget refs;
+ ReferenceList refs;
  bool once=false;
  void cancelReview(){
   once=false;review.stop();ranges.clear();loop.setChecked(false);
@@ -174,10 +214,32 @@ struct Window:QWidget{
    auto p=new QPushButton(label);grid->addWidget(p,row,col);connect(p,&QPushButton::clicked,this,fn);
   };
   add(0,1,"+ In / Out",[this]{addRef();});
+  refs.setDragDropMode(QAbstractItemView::DropOnly);refs.setAcceptDrops(true);refs.viewport()->setAcceptDrops(true);
+  refs.receive=[this](int i){
+   if(busy||i<0||i+1>=cuts.size())return;
+   int a=cuts[i],b=cuts[i+1];
+   QTimer::singleShot(0,this,[this,a,b,i]{
+    bool ok=false;
+    QString name=QInputDialog::getText(this,"Add shot to References","Shot name",QLineEdit::Normal,
+     QString("Shot %1").arg(i+1,4,10,QChar('0')),&ok).trimmed();
+    if(!ok||name.isEmpty())return;
+    appendRef(name,a,b,QJsonArray{});
+    refs.setCurrentRow(refs.count()-1,QItemSelectionModel::ClearAndSelect);
+    refs.scrollToBottom();status.setText("Added shot • Save list to keep it");
+   });
+  };
   refs.setSelectionMode(QAbstractItemView::ExtendedSelection);
   refs.setStyleSheet("QListWidget::item{padding:7px;border-bottom:1px solid #272729}");
   grid->addWidget(&refs,1,0,1,2);
-  grid->addWidget(new QLabel("Double-click to review a sequence"),2,0,1,2);
+  grid->addWidget(new QLabel("Drop a shot here"),2,0);
+  add(2,1,"Rename",[this]{
+   auto item=refs.currentItem();if(!item)return;
+   auto r=item->data(Qt::UserRole).toJsonObject();bool ok=false;
+   auto name=QInputDialog::getText(this,"Rename reference","Name",QLineEdit::Normal,r["name"].toString(),&ok).trimmed();
+   if(!ok||name.isEmpty())return;
+   r["name"]=name;item->setData(Qt::UserRole,r);
+   item->setText(name+"\n"+clockText(r["in"].toInt())+" – "+clockText(r["out"].toInt()));
+  });
   add(3,0,"Play all",[this]{playRefs(true);});
   add(3,1,"Play selected",[this]{playRefs(false);});
   add(4,0,"Save list",[this]{listFile(true);});
@@ -215,7 +277,7 @@ struct Window:QWidget{
  QMediaPlayer player;
  Timeline timeline;
  QLabel info,status,title;
- QListWidget shots;
+ ShotStrip shots;
  QLineEdit film,seq;
  QComboBox codec,quality,sizeMode;
  QCheckBox audio{"Audio"},gpu{"NVENC"};
@@ -380,7 +442,7 @@ struct Window:QWidget{
   for(auto p:{&proc,&thumb})if(p->state()!=QProcess::NotRunning){p->kill();p->waitForFinished(2000);}
  }
  Window(){
-  setWindowTitle("SequenceFastCut   /   0.4.1");resize(1180,740);setAcceptDrops(true);
+  setWindowTitle("SequenceFastCut   /   0.4.2");resize(1180,740);setAcceptDrops(true);
   setStyleSheet(R"(
   QWidget{background:#1c1c1e;color:#eeeeef;font:9pt 'Segoe UI'}
   QPushButton,QLineEdit,QSpinBox,QComboBox{background:#242426;border:1px solid #38383b;padding:5px 8px;border-radius:2px;min-height:18px}
@@ -472,7 +534,7 @@ struct Window:QWidget{
   sizeMode.addItems({"Auto • up to UHD","1080p • Full + bars","1080p • Fit","UHD • Full + bars","UHD • Fit"});
   bar->addWidget(&sizeMode);bar->addWidget(&codec);bar->addWidget(&quality);bar->addWidget(&handles);bar->addWidget(&audio);bar->addWidget(&gpu);
   root->addWidget(&controls);
-  shots.setSelectionMode(QAbstractItemView::ExtendedSelection);shots.setToolTip("Ctrl + click to pick shots • Shift for a range • R to loop");shots.setViewMode(QListView::IconMode);shots.setWrapping(false);shots.setMovement(QListView::Static);
+  shots.setSelectionMode(QAbstractItemView::ExtendedSelection);shots.setToolTip("Drag to References • Ctrl + click to pick shots • Shift for a range • R to loop");shots.setViewMode(QListView::IconMode);shots.setWrapping(false);shots.setMovement(QListView::Static);
   shots.setIconSize({144,82});shots.setGridSize({164,112});shots.setFixedHeight(136);
   root->addWidget(&shots);shots.hide();
   auto footer=new QHBoxLayout;root->addLayout(footer);footer->addWidget(&status,1);footer->addWidget(&stop);
