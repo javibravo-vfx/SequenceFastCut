@@ -1,7 +1,24 @@
 #include <QtWidgets>
 #include <QMediaPlayer>
 #include <QAudioOutput>
-#include <QVideoWidget>
+#include <QVideoSink>
+#include <QVideoFrame>
+
+struct Monitor:QWidget{
+ QImage image;
+ QString message="Drop a movie here";
+ int rendered=0;
+ Monitor(){setMinimumSize(160,90);setAttribute(Qt::WA_OpaquePaintEvent);}
+ void clear(QString text){image={};message=text;rendered=0;update();}
+ void paintEvent(QPaintEvent*) override{
+  QPainter p(this);p.fillRect(rect(),QColor("#101011"));
+  if(image.isNull()){
+   p.setPen(QColor("#aaaaaf"));p.drawText(rect().adjusted(12,8,-12,-8),Qt::AlignCenter|Qt::TextWordWrap,message);return;
+  }
+  QRect target(QPoint(),image.size().scaled(size(),Qt::KeepAspectRatio));target.moveCenter(rect().center());
+  p.setRenderHint(QPainter::SmoothPixmapTransform);p.drawImage(target,image);++rendered;
+ }
+};
 #include <cmath>
 
 QString seconds(int ms){return QString::number(ms/1000.,'f',3);}
@@ -28,7 +45,8 @@ struct Timeline:QSlider{
  }
 };
 struct Window:QWidget{
- QVideoWidget view;
+ Monitor view;
+ QVideoSink sink;
  QAudioOutput speaker;
  QPushButton loop{"Loop"};
  QTimer review;
@@ -165,12 +183,13 @@ struct Window:QWidget{
  double fps=24;
  bool busy=false,hdr=false;
  int generation=0;
- QString exe(QString name){return QCoreApplication::applicationDirPath()+"/"+name+".exe";}
+ QString exe(QString name){return QCoreApplication::applicationDirPath()+"/media/"+name+".exe";}
  void lock(bool b){
   busy=b;header.setEnabled(!b); controls.setEnabled(!b);stop.setVisible(b);timeline.setEnabled(!b);shots.setEnabled(!b);
   panel.setEnabled(!b);if(b){cancelReview();player.pause();++generation;thumb.kill();}
  }
  void finish(QString msg){
+  if(file.isEmpty())view.clear(msg);
   lock(false);status.setText(msg.left(160));
  }
  void run(QString program,QStringList args,std::function<void(bool,QByteArray,QString)> done){
@@ -211,12 +230,12 @@ struct Window:QWidget{
  }
  void open(QString path){
   if(busy||path.isEmpty()||!discardRefs())return;refs.clear();
-  lock(true);file.clear();shots.clear();player.setSource({});status.setText("Reading video…");
-  run("ffprobe",{"-v","error","-select_streams","v:0","-show_streams","-show_format","-of","json",path},[=](bool ok,QByteArray data,QString){
+  lock(true);file.clear();shots.clear();player.setSource({});view.clear("Reading video…");status.setText("Reading video…");
+  run("ffprobe",{"-v","error","-select_streams","v:0","-show_streams","-show_format","-of","json",path},[=](bool ok,QByteArray data,QString err){
    auto obj=QJsonDocument::fromJson(data).object();
    auto v=obj["streams"].toArray().at(0).toObject();
    duration=qRound(obj["format"].toObject()["duration"].toString().toDouble()*1000);
-   if(!ok||v.isEmpty()||duration<=0){finish("Cannot read video or duration");return;}
+   if(!ok||v.isEmpty()||duration<=0){finish(err.isEmpty()?"Cannot read video or duration":err.left(300));return;}
    auto rate=v["avg_frame_rate"].toString().split('/');
    fps=rate.value(0).toDouble()/rate.value(1).toDouble();
    if(!std::isfinite(fps)||fps<1||fps>500)fps=24;
@@ -230,7 +249,12 @@ struct Window:QWidget{
    codec.setCurrentIndex(hdr?1:0);
    file=path;title.setText(QFileInfo(file).fileName());film.setText(QFileInfo(path).completeBaseName());seq.setText("secuencia");
    start=0;end=duration;cuts.clear();timeline.setRange(0,end);timeline.setValue(0);
+   view.clear("Opening video…");
    player.setSource(QUrl::fromLocalFile(file));player.play();
+   QTimer::singleShot(10000,this,[this,path]{
+    if(file==path&&view.image.isNull()&&view.message=="Opening video…")
+     view.clear("No frame received. Check the video track or try another MKV.");
+   });
    lock(false);refresh(false);
   });
  }
@@ -304,7 +328,7 @@ struct Window:QWidget{
   refresh();
  }
  Window(){
-  setWindowTitle("SequenceFastCut   /   0.3.0");resize(1180,740);setAcceptDrops(true);
+  setWindowTitle("SequenceFastCut   /   0.3.1");resize(1180,740);setAcceptDrops(true);
   setStyleSheet(R"(
   QWidget{background:#1c1c1e;color:#eeeeef;font:9pt 'Segoe UI'}
   QPushButton,QLineEdit,QSpinBox,QComboBox{background:#242426;border:1px solid #38383b;padding:5px 8px;border-radius:2px;min-height:18px}
@@ -342,7 +366,21 @@ struct Window:QWidget{
   top->setColumnStretch(1,5);top->addWidget(&title,0,1);root->addWidget(&header);
   connect(full,&QPushButton::clicked,this,[this]{isFullScreen()?showNormal():showFullScreen();});
   connect(new QShortcut(QKeySequence(Qt::Key_Escape),this),&QShortcut::activated,this,[this]{if(isFullScreen())showNormal();});
-  player.setVideoOutput(&view);player.setAudioOutput(&speaker);
+  player.setVideoSink(&sink);
+  connect(&sink,&QVideoSink::videoFrameChanged,this,[this](const QVideoFrame &frame){
+   if(!frame.isValid()||file.isEmpty())return;
+   auto img=frame.toImage();
+   if(img.isNull()){view.clear("Could not convert video frame");return;}
+   view.image=img;view.update();
+  });
+  connect(&player,&QMediaPlayer::errorOccurred,this,[this](QMediaPlayer::Error,QString reason){
+   if(file.isEmpty())return;
+   view.clear("Playback error • "+reason);status.setText(reason.left(140));
+  });
+  connect(&player,&QMediaPlayer::mediaStatusChanged,this,[this](QMediaPlayer::MediaStatus st){
+   if(st==QMediaPlayer::LoadedMedia&&!player.hasVideo()&&!file.isEmpty())view.clear("No playable video track found");
+  });
+  player.setAudioOutput(&speaker);
   auto middle=new QHBoxLayout;root->addLayout(middle,1);middle->addWidget(&view,1);setupRefs();middle->addWidget(&panel);root->addWidget(&timeline);
   auto rows=new QVBoxLayout(&controls);rows->setContentsMargins(0,0,0,0);
   auto bar=new QHBoxLayout;rows->addLayout(bar);
@@ -409,10 +447,36 @@ struct Window:QWidget{
   }
  }
  void dragEnterEvent(QDragEnterEvent* e) override{if(!busy&&e->mimeData()->hasUrls())e->acceptProposedAction();}
- void dropEvent(QDropEvent* e) override{open(e->mimeData()->urls().value(0).toLocalFile());}
+ void dropEvent(QDropEvent* e) override{e->acceptProposedAction();open(e->mimeData()->urls().value(0).toLocalFile());}
 };
 int main(int argc,char** argv){
+ qputenv("QT_MEDIA_BACKEND","ffmpeg");
  QApplication app(argc,argv);Window window;window.show();
- if(argc>1)window.open(app.arguments().at(1));
+ if(argc==3&&app.arguments().at(1)=="--smoke"){
+  QTimer::singleShot(150,&window,[&]{
+   QMimeData mime;mime.setUrls({QUrl::fromLocalFile(app.arguments().at(2))});
+   auto pt=window.view.mapTo(&window,window.view.rect().center());
+   QDragEnterEvent enter(pt,Qt::CopyAction,&mime,Qt::LeftButton,Qt::NoModifier);
+   QApplication::sendEvent(&window,&enter);
+   QDropEvent drop(pt,Qt::CopyAction,&mime,Qt::LeftButton,Qt::NoModifier);
+   QApplication::sendEvent(&window,&drop);
+   if(!drop.isAccepted())app.exit(3);
+  });
+  auto timer=new QTimer(&window);
+  QObject::connect(timer,&QTimer::timeout,&window,[&]{
+   if(window.view.rendered>=3&&window.player.position()>100&&!window.view.image.isNull()){
+    auto grab=window.view.grab().toImage();
+    int peak=0;
+    for(int y=0;y<grab.height();y+=9)for(int x=0;x<grab.width();x+=9)peak=qMax(peak,qGray(grab.pixel(x,y)));
+    if(peak>150)app.exit(0);
+   }
+  });
+  timer->start(120);
+  QTimer::singleShot(16000,&window,[&]{
+   QFile log(QCoreApplication::applicationDirPath()+"/smoke.log");
+   if(log.open(QIODevice::WriteOnly))log.write((window.view.message+" "+window.status.text()+" "+window.player.errorString()+" frames "+QString::number(window.view.rendered)).toUtf8());
+   app.exit(2);
+  });
+ }else if(argc>1)window.open(app.arguments().at(1));
  return app.exec();
 }
