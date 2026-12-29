@@ -13,7 +13,7 @@ Windows x64 portable beta. Split a selected movie range into individual MP4 shot
 
 - H.264 8-bit 4:2:0 for broad SDR compatibility. 4K playback requires a capable decoder.
 - HEVC Main 10 for smaller files or 10-bit sources. Some players require an extra codec. Detected PQ and HLG sources require HEVC. Dynamic HDR and mastering metadata are not guaranteed. Verify HDR on a suitable display.
-- Source dimensions up to 3840 × 2160, even dimensions, no upscale. Variable file size. High is the default. Use Maximum for difficult shadows or grain. Optional first audio stream as AAC stereo.
+- Auto keeps source dimensions up to UHD without upscaling. Explicit 1080p / UHD presets resize to fit 1920 × 1080 or 3840 × 2160. Full + bars adds black padding, Fit keeps only the proportional frame. A 2.40:1 image becomes 1920 × 800 or 3840 × 1600 in Fit. Bars already encoded into the movie remain. Variable file size. High is the default. Use Maximum for difficult shadows or grain. Optional first audio stream as AAC stereo.
 - NVENC retries via CPU on failure. Color tags are passed through when known. Preview and exported video can look different depending on player color management. Encoding is lossy.
 
 ## Build
