@@ -5,7 +5,7 @@
 
 A portable Windows viewer for movie references, shot review and MP4 export.
 
-**[Download SequenceFastCut 0.6.0 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.6.0/SequenceFastCut_0.6.0_Windows_x64_Portable.zip)**
+**[Download SequenceFastCut 0.8.0 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.8.0/SequenceFastCut_0.8.0_Windows_x64_Portable.zip)**
 
 Extract the whole archive and run SequenceFastCut.exe.
 
@@ -14,17 +14,19 @@ Extract the whole archive and run SequenceFastCut.exe.
 | Action | Shortcut |
 | --- | --- |
 | Loop one shot immediately | Double-click its thumbnail |
-| Toggle loop for selected shots or In–Out | R |
+| Switch repeat between sequence and current shot | R or click the repeat icon |
+| Switch repeat off | Shift + R or right-click repeat |
+| Step backward or forward | Wheel up or down over the image |
 | Play or pause | Space |
 | Reverse, pause, forward | J, K, L. Repeat J or L for 2× and 4× |
 | Previous or next frame | Left / Right, comma / period, or [ / ]. Semicolon also advances |
 | Mark range | I / O |
 | Zoom to an interval | Ctrl + drag across the timeline and release |
-| Zoom around pointer | Scroll wheel |
+| Zoom around timeline pointer | Scroll wheel |
 | Pan | Middle drag or drag the lower overview strip |
 | Fit In to Out | Shift + F |
 | Split at playhead | S |
-| Open or close frame review | M |
+| Open frame review | M |
 | Show or hide review marks | Shift + M |
 | Fit whole movie | F or double-click timeline |
 
@@ -32,18 +34,34 @@ Reverse playback uses successive seeks. Smoothness depends on the source and key
 
 ## Frame review
 
-Press **M** to pause on the displayed frame. Use B for pen, S for smooth strokes, A for arrows, L for lines, R for rectangles, O for ellipses, T for text and N for numbered notes. Hold Shift when choosing a drawing shortcut for dashed strokes. Pick a color and stroke width. V selects and moves a mark, Delete removes it and X erases. Ctrl+Z and Ctrl+Y undo and redo. Use the wheel to zoom and middle drag to pan.
+Click the pencil or press **M** to pause on the displayed frame. The bundled [Photo Lite Fast](https://github.com/javibravo-vfx/PhotoLiteFast/tree/bc9ab0fffe00868b1431741b7b1eb500b788c17b) editor opens in a separate window. No separate installation is needed. Use B for pen, S for smooth strokes, A for arrows, L for lines, R for rectangles, O for ellipses, T for text and N for numbered notes. Hold Shift when choosing a drawing shortcut for dashed strokes. Pick a color and stroke width. V selects and moves a mark, Delete removes it and X erases. Ctrl+Z and Ctrl+Y undo and redo. Use the wheel to zoom and middle drag to pan.
 
-Close with M or Done. The session stores editable annotations at the frame timestamp. **Marks** jumps to a reviewed frame. **Copy** and **Export PNG** include annotations at the original decoded frame size. Video exports remain clean.
+Save editable notes with **Ctrl+S** and close the editor window to return to the movie. Use **Copy**, **PNG**, **JPG** or **JPG 4K** for rendered output. The session stores notes at the frame timestamp. **Marks** jumps to a reviewed frame. Existing 0.6 annotations keep their original editor. Video exports remain clean.
+
+The save button next to the pencil writes the displayed frame to your Windows Desktop as a PNG, including visible marks and excluding player controls. Duplicate names get a numeric suffix.
+
+## Repeating and editing shots
+
+The repeat icon changes a setting. It does not start playback or reset the playhead. Blue arrows repeat the sequence and **1** repeats the shot. Double-click a thumbnail to play that shot on repeat immediately. Right-click thumbnails to merge adjacent selected shots, split at the playhead, loop a selection or add it to Sequences.
 
 ## Named sequences and references
 
-1. Mark In and Out with I and O. Name the sequence when prompted. The References panel opens with your sequence selected. Use **Name Sequence** to save a range later.
+1. Mark In and Out with I and O. Name the sequence when prompted. The Sequences panel opens with your sequence selected. Use **Name Sequence** to save a range later.
 2. Click **Detect shots**. Start with 75% sensitivity and adjust for your footage. Each thumbnail shows the first frame. Double-click a thumbnail to loop it.
-3. Drag shots into **References** and name them. These are independent ranges. Reviewing one keeps your original cuts on screen. Redetecting does not move saved references.
-4. Ctrl or Shift select entries. **Play selected** plays them once in list order. **Loop selected** repeats them. With **Autoplay** enabled, click a reference to play it. With Autoplay off, click to cue it. Toggle Loop to repeat the playing selection or let it finish. Scrub to return to the movie.
-5. **Export selected** writes one MP4 per selected reference using its list number. **Export MP4** writes every shot in the active sequence. Choose encoding settings in **Options**.
+3. Drag shots into **Sequences** and name them. These are independent ranges. Reviewing one keeps your original cuts on screen. Redetecting does not move saved references.
+4. Ctrl or Shift select entries. **Play selected** plays them once in list order. **Loop selected** repeats them. With **Autoplay** enabled, click a reference to play it. With Autoplay off, click to cue it. Right-click the loop icon to disable repeat. Scrub to return to the movie.
+5. Both **Export MP4** menus offer the same choices. The main menu uses timeline shots in movie order. The Sequences menu uses the shots saved in that panel, in list order.
 6. Switch sequences in the dropdown. Choose **Full movie** before marking another range. The app keeps a local JSON session per movie path in Windows local application data. **Save list** exports all sequences and references. **Load list** replaces the current session. Open the matching movie first.
+
+## Export MP4
+
+| Menu item | Result |
+| --- | --- |
+| Export Selected Shots Separately | One MP4 per selected shot, retaining its original number |
+| Export All Shots Separately | One MP4 for every shot in the source list |
+| Export Sequence as One Video | One continuous MP4 containing the entire list in order |
+
+All three use **Options** for codec, size, quality and audio. Handles apply only to separate files. One Video stages clips beside the destination and joins the encoded video without recompressing it. Allow space for temporary clips and the final MP4. Choose an unused filename.
 
 ## Split a sequence
 
@@ -66,5 +84,7 @@ Close with M or Done. The session stores editable annotations at the frame times
 [Windows ICO](assets/SequenceFastCut.ico) · [Transparent PNG](assets/icon256.png)
 
 ## Build
+
+The Windows workflow checks out a pinned copy of Photo Lite Fast, applies the frame handoff in `scripts/prepare_review.py` to the build copy and compiles the editor with Go. Keep the Review subfolder beside the main executable.
 
 CMake 3.21+, MSVC 2022, Qt 6.8 Widgets and MultimediaWidgets. See the Windows workflow for deployment. Keep ffmpeg.exe, ffprobe.exe and their shared libraries together in the media subfolder. The workflow uses [BtbN FFmpeg shared builds](https://github.com/BtbN/FFmpeg-Builds) and [Qt](https://www.qt.io/). See [FFmpeg source](https://ffmpeg.org/download.html) and [Qt source](https://download.qt.io/archive/qt/6.8/6.8.3/).
