@@ -35,7 +35,7 @@ struct Window:QWidget{
  QLabel info,status;
  QListWidget shots;
  QLineEdit film,seq;
- QComboBox codec,quality;
+ QComboBox codec,quality,sizeMode;
  QCheckBox audio{"Audio"},gpu{"NVENC"};
  QSpinBox sensitivity,handles;
  QWidget controls;
@@ -143,7 +143,14 @@ struct Window:QWidget{
   QString q=QString::number((hevc?17:15)+quality.currentIndex()*3);
   QStringList args={"-v","error","-n","-ss",seconds(a),"-i",file,"-t",seconds(b-a),"-map","0:v:0"};
   if(audio.isChecked())args<<"-map"<<"0:a:0?"<<"-c:a"<<"aac"<<"-ac"<<"2"<<"-b:a"<<"160k";
-  args<<"-vf"<<"scale=w='min(3840,iw)':h='min(2160,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos"
+  QString filter="scale=w='min(3840,iw)':h='min(2160,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos";
+  int mode=sizeMode.currentIndex();
+  if(mode){
+   int w=mode<=2?1920:3840,h=mode<=2?1080:2160;
+   filter=QString("scale=w='max(2,round(min(%1,%2*dar)/2)*2)':h='max(2,round(min(%2,%1/dar)/2)*2)':flags=lanczos,setsar=1").arg(w).arg(h);
+   if(mode%2)filter+=QString(",pad=%1:%2:(ow-iw)/2:(oh-ih)/2:black").arg(w).arg(h);
+  }
+  args<<"-vf"<<filter
       <<"-pix_fmt"<<(hevc?(hw?"p010le":"yuv420p10le"):"yuv420p")<<"-c:v";
   if(hw)args<<(hevc?"hevc_nvenc":"h264_nvenc")<<"-preset"<<"p6"<<"-rc"<<"vbr"<<"-cq"<<q<<"-b:v"<<"0"<<"-spatial-aq"<<"1";
   else args<<(hevc?"libx265":"libx264")<<"-preset"<<"medium"<<"-crf"<<q;
@@ -179,7 +186,7 @@ struct Window:QWidget{
   refresh();
  }
  Window(){
-  setWindowTitle("SequenceFastCut   /   0.1 beta");resize(1050,740);setAcceptDrops(true);
+  setWindowTitle("SequenceFastCut   /   0.1.1 beta");resize(1050,740);setAcceptDrops(true);
   setStyleSheet("QWidget{background:#161a20;color:#e0e6ee;font:10pt 'Segoe UI'} QPushButton,QLineEdit,QSpinBox,QComboBox{background:#29313b;border:1px solid #384351;padding:6px;border-radius:4px} QPushButton:hover{border-color:#52cef6} QPushButton#primary{background:#56d2f8;color:#102131;font-weight:bold} QListWidget{background:#101318;border:0} QListWidget::item:selected{background:#205674} QLabel{color:#82dfff}");
   auto root=new QVBoxLayout(this);
   player.setVideoOutput(&view);player.setAudioOutput(&speaker);
@@ -199,7 +206,8 @@ struct Window:QWidget{
   film.setPlaceholderText("Movie");seq.setPlaceholderText("Sequence");bar->addWidget(&film);bar->addWidget(&seq);
   codec.addItems({"H.264 • Compatible","HEVC • 10 bit"});quality.addItems({"Maximum","High","Compact"});quality.setCurrentIndex(1);
   handles.setPrefix("Handles ");gpu.setChecked(true);
-  bar->addWidget(&codec);bar->addWidget(&quality);bar->addWidget(&handles);bar->addWidget(&audio);bar->addWidget(&gpu);
+  sizeMode.addItems({"Auto • up to UHD","1080p • Full + bars","1080p • Fit","UHD • Full + bars","UHD • Fit"});
+  bar->addWidget(&sizeMode);bar->addWidget(&codec);bar->addWidget(&quality);bar->addWidget(&handles);bar->addWidget(&audio);bar->addWidget(&gpu);
   button("Export MP4",[this]{save();})->setObjectName("primary");
   root->addWidget(&controls);
   shots.setViewMode(QListView::IconMode);shots.setWrapping(false);shots.setMovement(QListView::Static);
