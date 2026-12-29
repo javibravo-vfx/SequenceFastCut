@@ -259,7 +259,7 @@ struct Window:QWidget{
    QPixmap pix;if(pix.loadFromData(data))shots.item(row)->setIcon(QIcon(pix));
    preview(row+1,id);
   });
-  thumb.start(exe("ffmpeg"),{"-v","error","-ss",seconds((cuts[row]+cuts[row+1])/2),"-i",file,"-frames:v","1","-vf","scale=144:-2","-c:v","mjpeg","-f","image2pipe","-"});
+  thumb.start(exe("ffmpeg"),{"-v","error","-ss",seconds(cuts[row]),"-i",file,"-frames:v","1","-vf","scale=144:-2","-c:v","mjpeg","-f","image2pipe","-"});
  }
  void refresh(bool pics=true){
   cancelReview();
@@ -380,7 +380,7 @@ struct Window:QWidget{
   for(auto p:{&proc,&thumb})if(p->state()!=QProcess::NotRunning){p->kill();p->waitForFinished(2000);}
  }
  Window(){
-  setWindowTitle("SequenceFastCut   /   0.4.0");resize(1180,740);setAcceptDrops(true);
+  setWindowTitle("SequenceFastCut   /   0.4.1");resize(1180,740);setAcceptDrops(true);
   setStyleSheet(R"(
   QWidget{background:#1c1c1e;color:#eeeeef;font:9pt 'Segoe UI'}
   QPushButton,QLineEdit,QSpinBox,QComboBox{background:#242426;border:1px solid #38383b;padding:5px 8px;border-radius:2px;min-height:18px}
@@ -575,7 +575,22 @@ int main(int argc,char** argv){
     auto grab=window.view.grab().toImage();
     int peak=0;
     for(int y=0;y<grab.height();y+=9)for(int x=0;x<grab.width();x+=9)peak=qMax(peak,qGray(grab.pixel(x,y)));
-    if(peak>150)app.exit(0);
+    if(peak>150){
+     static bool thumbnails=false;
+     if(!thumbnails){
+      thumbnails=true;window.player.pause();window.cuts={1000,2000};window.refresh();
+      return;
+     }
+     if(window.shots.count()!=3||window.shots.item(2)->icon().isNull())return;
+     window.shots.selectAll();
+     window.shots.itemDoubleClicked(window.shots.item(1));
+     if(!window.loop.isChecked()||window.ranges.size()!=1||window.ranges.first()!=qMakePair(1000,2000)){app.exit(5);return;}
+     window.timeline.down=window.timeline.width()/2;
+     window.timeline.anchor=window.timeline.at(window.timeline.down);
+     window.timeline.zoom(500);
+     if(window.timeline.span!=500||std::abs(window.timeline.at(window.timeline.down)-window.timeline.anchor)>1){app.exit(6);return;}
+     app.exit(0);
+    }
    }
   });
   timer->start(120);
