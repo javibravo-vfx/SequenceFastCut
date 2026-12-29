@@ -568,7 +568,8 @@ struct Window:QWidget{
   for(auto p:{&proc,&thumb})if(p->state()!=QProcess::NotRunning){p->kill();p->waitForFinished(2000);}
  }
  Window(){
-  setWindowTitle("SequenceFastCut   /   0.5.1");resize(1180,740);setAcceptDrops(true);
+  setWindowIcon(QApplication::windowIcon());
+  setWindowTitle("SequenceFastCut   /   0.5.2");resize(1180,740);setAcceptDrops(true);
   setStyleSheet(R"(
   QWidget{background:#1c1c1e;color:#eeeeef;font:9pt 'Segoe UI'}
   QPushButton,QLineEdit,QSpinBox,QComboBox{background:#242426;border:1px solid #38383b;padding:5px 8px;border-radius:2px;min-height:18px}
@@ -765,8 +766,16 @@ struct Window:QWidget{
 };
 int main(int argc,char** argv){
  qputenv("QT_MEDIA_BACKEND","ffmpeg");
- QApplication app(argc,argv);Window window;window.show();
+ QApplication app(argc,argv);
+ const QPixmap logo(":/assets/icon256.png");
+ QIcon icon;
+ for(int size:{16,20,24,32,40,48,64,96,128,256})
+  icon.addPixmap(logo.scaled(size,size,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+ app.setWindowIcon(icon);
+ Window window;window.show();
  if(argc==3&&app.arguments().at(1)=="--smoke"){
+  if(logo.isNull()||app.windowIcon().isNull()||window.windowIcon().pixmap(16).isNull()||
+     !window.windowHandle()||window.windowHandle()->icon().pixmap(32).isNull())return 10;
   QStandardPaths::setTestModeEnabled(true);
   QTimer::singleShot(150,&window,[&]{
    QMimeData mime;mime.setUrls({QUrl::fromLocalFile(app.arguments().at(2))});

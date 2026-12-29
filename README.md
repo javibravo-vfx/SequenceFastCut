@@ -1,4 +1,7 @@
-# SequenceFastCut
+<div align="center">
+  <img src="assets/icon256.png" width="96" alt="SequenceFastCut logo">
+  <h1>SequenceFastCut</h1>
+</div>
 
 A portable Windows viewer for movie references, shot review and MP4 export.
 
@@ -47,6 +50,10 @@ Reverse playback uses successive seeks. Smoothness depends on the source and key
 - HEVC Main 10 for smaller files or 10-bit sources. Some players require an extra codec. Detected PQ and HLG sources require HEVC. Dynamic HDR and mastering metadata are not guaranteed. Verify HDR on a suitable display.
 - Auto keeps source dimensions up to UHD without upscaling. Explicit 1080p / UHD presets resize to fit 1920 × 1080 or 3840 × 2160. Full + bars adds black padding, Fit keeps only the proportional frame. A 2.40:1 image becomes 1920 × 800 or 3840 × 1600 in Fit. Bars already encoded into the movie remain. Variable file size. High is the default. Use Maximum for difficult shadows or grain. Optional first audio stream as AAC stereo.
 - NVENC retries via CPU on failure. Color tags are passed through when known. Preview and exported video can look different depending on player color management. Encoding is lossy.
+
+## App icon
+
+[Windows ICO](assets/SequenceFastCut.ico) · [Transparent PNG](assets/icon256.png)
 
 ## Build
 
