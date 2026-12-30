@@ -5,7 +5,7 @@
 #include <QVideoSink>
 #include <QVideoFrame>
 #include "FrameReview.h"
-enum class Glyph {Open, Pencil, Snapshot, Full, First, Previous, Reverse, Play, Next, Last, Pause};
+enum class Glyph {Open, Pencil, Snapshot, Full, First, Previous, Reverse, Play, Next, Last, Pause, PrevShot, NextShot};
 static QIcon viewerGlyph(Glyph glyph,bool active=false){
  QPixmap art(64,64);art.fill(Qt::transparent);
  QPainter p(&art);p.setRenderHint(QPainter::Antialiasing);p.scale(3.2,3.2);
@@ -26,9 +26,11 @@ static QIcon viewerGlyph(Glyph glyph,bool active=false){
    p.translate(20,0);p.rotate(90);
   }
  }else{
-  if(glyph==Glyph::First||glyph==Glyph::Previous||glyph==Glyph::Reverse){p.translate(20,0);p.scale(-1,1);}
+  if(glyph==Glyph::PrevShot||glyph==Glyph::First||glyph==Glyph::Previous||glyph==Glyph::Reverse){p.translate(20,0);p.scale(-1,1);}
   p.setPen(Qt::NoPen);p.setBrush(ink);
-  if(glyph==Glyph::Pause){p.drawRect(5,4,3,12);p.drawRect(12,4,3,12);}
+  if(glyph==Glyph::PrevShot||glyph==Glyph::NextShot){
+   for(int x:{2,10})p.drawPolygon(QPolygonF()<<QPointF(x,4)<<QPointF(x+8,10)<<QPointF(x,16));
+  }else if(glyph==Glyph::Pause){p.drawRect(5,4,3,12);p.drawRect(12,4,3,12);}
   else{
    bool last=glyph==Glyph::First||glyph==Glyph::Last,step=glyph==Glyph::Previous||glyph==Glyph::Next;
    if(last)p.drawRect(15,4,2,12);
@@ -745,8 +747,8 @@ struct Window:QWidget{
   grid->addWidget(autoplay,7,0,1,2);
   connect(&refs,&QListWidget::itemClicked,this,[this](QListWidgetItem* item){
    if(QApplication::keyboardModifiers()&(Qt::ControlModifier|Qt::ShiftModifier))return;
-   if(autoplay->isChecked())playRefs(false,repeatMode!=Off);
-   else {seek(item->data(Qt::UserRole).toJsonObject()["in"].toInt());}
+   if(autoplay->isChecked()||player.isPlaying()||reverse.isActive())playRefs(false,repeatMode!=Off);
+   else cueReference(refs.row(item));
   });
   panel.hide();
  }
@@ -769,7 +771,7 @@ struct Window:QWidget{
   if(once&&currentRange+1>=ranges.size()){
    bool fromRefs=!refRows.isEmpty();int stopAt=ranges.last().second;
    player.pause();cancelReview();if(fromRefs)status.setText("End of selected shots");
-   if(stopAt<duration)player.setPosition(qMax(0,stopAt-qRound(1000/fps)));
+   if(stopAt<duration)seek(nearestFrame(qRound(stopAt-1000./fps)));
    return;
   }
   currentRange=(currentRange+1)%ranges.size();
@@ -789,7 +791,9 @@ struct Window:QWidget{
   int t=-1;
   for(int i=0;i<refs.count();i++){
    auto item=refs.item(i);
-   if(item->icon().isNull()&&!item->data(Qt::UserRole+1).toBool()){t=item->data(Qt::UserRole).toJsonObject()["in"].toInt();break;}
+   if(item->icon().isNull()&&!item->data(Qt::UserRole+1).toBool()){int key=item->data(Qt::UserRole).toJsonObject()["in"].toInt();
+    if(auto pix=thumbnails.object(key)){item->setIcon(QIcon(*pix));continue;}
+    t=key;break;}
   }
   if(t<0)return;
   auto source=file;
@@ -797,7 +801,7 @@ struct Window:QWidget{
   connect(&side,&QProcess::finished,this,[this,t,source]{
    auto bytes=side.readAllStandardOutput();QPixmap pix;
    if(file==source){
-    pix.loadFromData(bytes);
+    if(pix.loadFromData(bytes))thumbnails.insert(t,new QPixmap(pix));
     for(int i=0;i<refs.count();i++){
      auto item=refs.item(i);if(item->data(Qt::UserRole).toJsonObject()["in"].toInt()!=t)continue;
      if(!pix.isNull())item->setIcon(QIcon(pix));else item->setData(Qt::UserRole+1,true);
@@ -812,7 +816,25 @@ struct Window:QWidget{
  QStringList color;
  QList<int> cuts;
  int start=0,end=0,duration=0,index=0;
- double fps=24;
+ double fps=24,originMs=0;
+ QMap<int,qint64> videoPTS;
+ QCache<int,QPixmap> thumbnails{1200};
+ int pendingSeek=-1;
+ int nearestFrame(int ms)const{
+  auto it=videoPTS.lowerBound(ms);
+  int closest=-1;
+  if(it!=videoPTS.cend())closest=it.key();
+  if(it!=videoPTS.cbegin()){
+   --it;if(closest<0||ms-it.key()<=closest-ms)closest=it.key();
+  }
+  if(closest>=0&&std::abs(ms-closest)<=500./fps+1)return closest;
+  return qBound(0,qRound(originMs+qMax<qint64>(0,qRound64((ms-originMs)*fps/1000.))*1000./fps),duration);
+ }
+ int currentFrameMs()const{
+  int t=timeline.value();
+  if(pendingSeek<0&&!view.frameKey.isEmpty()&&std::abs(view.frameKey.toInt()-t)<1500./fps)t=view.frameKey.toInt();
+  return nearestFrame(t);
+ }
  QString exportRate="24";
  bool busy=false,hdr=false;
  int generation=0;
@@ -855,15 +877,20 @@ struct Window:QWidget{
   }
   proc.start(exe(program),args);
  }
- void seek(int t){stopReverse();cancelReview();timeline.follow(t);player.pause();timeline.setValue(t);player.setPosition(timeline.value());}
+ void seek(int t){stopReverse();cancelReview();timeline.follow(t);player.pause();timeline.setValue(t);pendingSeek=timeline.value();player.setPosition(timeline.value());}
  void preview(int row,int id){
-  if(id!=generation||row>=shots.count())return;
+  if(id!=generation)return;
+  while(row<shots.count()){
+   auto pix=thumbnails.object(cuts[row]);if(!pix)break;
+   shots.item(row++)->setIcon(QIcon(*pix));
+  }
+  if(row>=shots.count())return;
   if(thumb.state()!=QProcess::NotRunning){QTimer::singleShot(50,this,[=]{preview(row,id);});return;}
   thumb.disconnect(this);
   connect(&thumb,&QProcess::finished,this,[=]{
    QByteArray data=thumb.readAllStandardOutput();
    if(id!=generation)return;
-   QPixmap pix;if(pix.loadFromData(data))shots.item(row)->setIcon(QIcon(pix));
+   QPixmap pix;if(pix.loadFromData(data)){thumbnails.insert(cuts[row],new QPixmap(pix));shots.item(row)->setIcon(QIcon(pix));}
    preview(row+1,id);
   });
   thumb.start(exe("ffmpeg"),{"-v","error","-ss",boundary(cuts[row]),"-i",file,"-frames:v","1","-vf","scale=144:-2","-c:v","mjpeg","-f","image2pipe","-"});
@@ -883,7 +910,7 @@ struct Window:QWidget{
  }
  void open(QString path){
   if(busy||path.isEmpty()||!discardRefs())return;view.notes=QJsonObject{};view.frameKey.clear();view.preview=QImage();wheelDebt=0;refs.clear();sessions=QJsonArray{};groups.clear();active=0;markedIn=markedOut=false;
-  lock(true);file.clear();shots.clear();player.setSource({});view.clear("Reading video…");status.setText("Reading video…");
+  lock(true);videoPTS.clear();thumbnails.clear();pendingSeek=-1;file.clear();shots.clear();player.setSource({});view.clear("Reading video…");status.setText("Reading video…");
   run("ffprobe",{"-v","error","-select_streams","v:0","-show_streams","-show_format","-of","json",path},[=](bool ok,QByteArray data,QString err){
    auto obj=QJsonDocument::fromJson(data).object();
    auto v=obj["streams"].toArray().at(0).toObject();
@@ -893,6 +920,10 @@ struct Window:QWidget{
    fps=rate.value(0).toDouble()/rate.value(1).toDouble();
    if(!std::isfinite(fps)||fps<1||fps>500){fps=24;exportRate="24";}
    else exportRate=v["avg_frame_rate"].toString();
+   bool vok=false,fok=false;
+   double vs=v["start_time"].toString().toDouble(&vok);
+   double fs=obj["format"].toObject()["start_time"].toString().toDouble(&fok);
+   originMs=vok&&fok?qMax(0.,(vs-fs)*1000.):0.;
    color.clear();
    for(QString k:QStringList{"color_range","color_space","color_transfer","color_primaries"}){
     auto val=v[k].toString();
@@ -931,7 +962,15 @@ struct Window:QWidget{
   if(file.isEmpty())return;
   lock(true);status.setText("Detecting cuts…");
   QString filter="scale=320:-2,format=yuv420p,settb=AVTB,scdet=t=100,metadata=mode=print:file=-";
-  run("ffmpeg",{"-v","error","-copyts","-start_at_zero","-ss",seconds(start),"-t",seconds(end-start),"-i",file,"-map","0:v:0","-vf",filter,"-an","-f","null","-"},[this](bool ok,QByteArray data,QString err){
+  const double threshold=(100-sensitivity.value())*.235;
+  auto pictures=std::make_shared<QTemporaryDir>();
+  QStringList args={"-v","error","-copyts","-start_at_zero","-ss",boundary(start),"-t",seconds(end-start+2),"-i",file,"-map","0:v:0","-an"};
+  if(pictures->isValid()){
+   // Keep any possible cut. Scoring still runs on every frame.
+   filter+=",metadata=mode=select:key=lavfi.scd.score:function=greater:value="+QString::number(threshold*.55-.001,'f',5)+",scale=172:-2,format=yuvj420p";
+   args<<"-vf"<<filter<<"-fps_mode"<<"passthrough"<<"-enc_time_base"<<"1:1000"<<"-c:v"<<"mjpeg"<<"-frame_pts"<<"1"<<pictures->filePath("%d.jpg");
+  }else args<<"-vf"<<filter<<"-f"<<"null"<<"-";
+  run("ffmpeg",args,[this,pictures,threshold](bool ok,QByteArray data,QString err){
    if(!ok){finish(err);return;}
    QString s=QString::fromUtf8(data);
    QRegularExpression re(R"(pts:\s*(-?\d+)[^\n]*\n\s*lavfi\.scd\.mafd=([\d.]+)\s+lavfi\.scd\.score=([\d.]+))");
@@ -940,10 +979,12 @@ struct Window:QWidget{
    QList<Sample> frames;
    while(it.hasNext()){
     auto m=it.next();
-    frames.append(Sample{qRound(m.captured(1).toDouble()/1000.),m.captured(2).toDouble(),m.captured(3).toDouble()});
+    auto us=m.captured(1).toLongLong();int ms=qRound(us/1000.);
+    videoPTS.insert(ms,us);
+    frames.append(Sample{ms,m.captured(2).toDouble(),m.captured(3).toDouble()});
    }
    if(frames.isEmpty()){finish("No frame timestamps found • previous cuts kept");return;}
-   double threshold=(100-sensitivity.value())*.235;
+
    cuts.clear();
    for(int i=1;i<frames.size();++i){
     auto f=frames[i];if(f.t<=start||f.t>=end)continue;
@@ -952,16 +993,26 @@ struct Window:QWidget{
      if(j!=i){avg+=frames[j].diff;++n;}
     avg/=qMax(1,n);
     if(f.score>=threshold+avg*.38||(f.score>=threshold*.55&&f.diff>4.5*avg+1)){
-     if(cuts.isEmpty()||cuts.last()<f.t)cuts.append(f.t);
+     if(cuts.isEmpty()||cuts.last()<f.t){
+      cuts.append(f.t);
+      if(pictures->isValid()){
+       QPixmap pix(pictures->filePath(QString::number(f.t)+".jpg"));
+       if(!pix.isNull())thumbnails.insert(f.t,new QPixmap(pix));
+      }
+     }
     }
    }
+   pictures->remove();
    lock(false);refresh();
   });
  }
  QList<QPair<int,int>> jobs;
  QList<int> refNumbers;
  bool refExport=false;
- QString boundary(int ms)const{return QString::number(qMax(0.,ms/1000.-.0005),'f',6);}
+ QString boundary(int ms)const{
+  // OUT is the first excluded picture. Use decoded PTS, or allow for integer-ms rounding.
+  return QString::number(qMax<qint64>(0,videoPTS.value(ms,ms*1000LL-500))/1e6,'f',6);
+ }
 
  enum ExportMode {SelectedFiles,AllFiles,OneVideo};
  std::unique_ptr<QTemporaryDir> staging;
@@ -1022,6 +1073,10 @@ struct Window:QWidget{
   if(index>=jobs.size()){finish(QString("Done • %1 MP4 files in ").arg(index)+folder);return;}
   int pad=staging?0:qRound(handles.value()*1000./fps);
   int a=qMax(0,jobs[index].first-pad),b=qMin(duration,jobs[index].second+pad);
+  if(std::abs(fps-24000./1001)<.0001){
+   a=nearestFrame(a);
+   if(b<duration)b=nearestFrame(b);
+  }
   QString base=folder+"/"+clean(film.text())+"_"+clean(seq.text())+(refExport?"_ref_":"_toma_")+QString::number(refNumbers[index]).rightJustified(4,'0');
   out=base+".mp4";tmp=base+"."+QUuid::createUuid().toString(QUuid::Id128)+".mp4";
   if(staging){out=staging->filePath("part"+QString::number(index)+".mov");tmp=staging->filePath("encoding.mov");}
@@ -1031,7 +1086,14 @@ struct Window:QWidget{
   int offset=qMax(0,a-1000);
   QStringList args={"-v","error","-n","-copyts","-start_at_zero","-ss",seconds(offset),"-t",seconds(b-offset+100),"-i",file,"-map","0:v:0"};
   if(audio.isChecked()){
-   args<<"-map"<<"0:a:0?"<<"-af"<<("atrim=start="+seconds(a)+":end="+seconds(b)+",asetpts=PTS-"+seconds(a)+"/TB")<<"-ac"<<"2";
+   QString af="atrim=start="+seconds(a)+":end="+seconds(b)+",asetpts=PTS-"+seconds(a)+"/TB";
+   if(std::abs(fps-24000./1001)<.0001){
+    // 48 kHz has exactly 2002 samples per frame at 24000/1001.
+    auto count=qRound64((b-originMs)*fps/1000.)-qMax<qint64>(0,qRound64((a-originMs)*fps/1000.));
+    if(count>0)af+=",aresample=48000:async=1:first_pts=0,apad,atrim=end_sample="+QString::number(count*2002);
+    args<<"-movie_timescale"<<"48000";
+   }
+   args<<"-map"<<"0:a:0?"<<"-af"<<af<<"-ac"<<"2";
    if(staging)args<<"-c:a"<<"pcm_s16le";else args<<"-c:a"<<"aac"<<"-b:a"<<"160k";
   }
   QString filter=layoutForExport().filter;
@@ -1068,7 +1130,7 @@ struct Window:QWidget{
  }
  void edit(int action){
   if(file.isEmpty())return;
-  int t=timeline.value();
+  int t=currentFrameMs();
   if(action<=1){
    player.pause();stopReverse();
    if(active>0){
@@ -1111,7 +1173,7 @@ struct Window:QWidget{
  }
  Window(){
   setWindowIcon(QApplication::windowIcon());
-  setWindowTitle("SequenceFastCut   /   0.9.1");resize(1180,740);setAcceptDrops(true);
+  setWindowTitle("SequenceFastCut   /   0.10.0");resize(1180,740);setAcceptDrops(true);
   setStyleSheet(R"(
   QWidget{background:#313131;color:#d7d7d7;font:9pt 'Segoe UI'}
   QLabel{background:transparent;color:#c6c6c6}
@@ -1182,6 +1244,7 @@ struct Window:QWidget{
    }
    auto img=frame.toImage();
    if(img.isNull()){view.clear("Could not convert video frame");return;}
+   if(player.isPlaying()||frame.startTime()<0||std::abs(frame.startTime()/1000.-pendingSeek)<500./fps+1)pendingSeek=-1;
    view.image=img;
    view.frameKey=QString::number(frame.startTime()>=0?(frame.startTime()+500)/1000:player.position());loadPreview();
    view.update();
@@ -1215,26 +1278,29 @@ struct Window:QWidget{
    connect(b,&QPushButton::clicked,this,fn);return b;
   };
   keyButton("Back to In",Glyph::First,[this]{seek(start);});
+  keyButton("Previous shot",Glyph::PrevShot,[this]{adjacentShot(-1);});
   keyButton("Previous frame [Left]",Glyph::Previous,[this]{if(!file.isEmpty())step(-1);});
   auto rewind=keyButton("Reverse [J]",Glyph::Reverse,[this]{if(!file.isEmpty())jog(-1);});
   auto counter=new QLabel("0");counter->setObjectName("frameReadout");counter->setAlignment(Qt::AlignCenter);
   counter->setFixedSize(76,26);counter->setToolTip("Frame from movie start • zero-based, estimated at the average frame rate");
   bar->addWidget(counter);
-  connect(&timeline,&QSlider::valueChanged,this,[this,counter](int ms){counter->setText(QString::number(qRound64(ms*fps/1000.)));});
-  auto play=keyButton("Play [L]",Glyph::Play,[this]{forward();});
+  connect(&timeline,&QSlider::valueChanged,this,[this,counter](int ms){counter->setText(QString::number(qMax<qint64>(0,qRound64((ms-originMs)*fps/1000.))));});
+  auto play=keyButton("Play / Pause [Space]",Glyph::Play,[this]{toggle();});play->setObjectName("playToggle");
   keyButton("Next frame [Right]",Glyph::Next,[this]{if(!file.isEmpty())step(1);});
+  keyButton("Next shot",Glyph::NextShot,[this]{adjacentShot(1);});
   keyButton("End of sequence",Glyph::Last,[this]{if(!file.isEmpty())seek(qMax(start,end-qRound(1000/fps)));});
   edge("O",1);bar->addSpacing(5);
-  auto pause=keyButton("Pause [K]",Glyph::Pause,[this]{resetSpeed();player.pause();});
-  auto refreshButtons=[this,play,rewind,pause]{
+  auto refreshButtons=[this,play,rewind]{
    auto indicate=[](QPushButton* b,Glyph glyph,bool active){
     if(b->property("playing").toBool()==active)return;
     b->setProperty("playing",active);b->setIcon(viewerGlyph(glyph,active));
     b->style()->unpolish(b);b->style()->polish(b);b->update();
    };
    indicate(rewind,Glyph::Reverse,reverse.isActive());
-   indicate(play,Glyph::Play,player.isPlaying()&&!reverse.isActive());
-   indicate(pause,Glyph::Pause,player.playbackState()==QMediaPlayer::PausedState&&!reverse.isActive());
+   bool running=player.isPlaying()||reverse.isActive();
+   indicate(play,running?Glyph::Pause:Glyph::Play,running);
+   play->setToolTip(running?"Pause [Space]":"Play [Space]");
+   play->setAccessibleName(running?"Pause":"Play");
   };
   connect(&player,&QMediaPlayer::playbackStateChanged,this,refreshButtons);
   connect(&reverse,&QTimer::timeout,this,refreshButtons);
@@ -1326,7 +1392,7 @@ struct Window:QWidget{
    startReview();view.setFocus();
   });
 
-  connect(&shots,&QListWidget::itemClicked,this,[this](QListWidgetItem* item){if(QApplication::keyboardModifiers()&(Qt::ShiftModifier|Qt::ControlModifier))return;seek(cuts[shots.row(item)]);});
+  connect(&shots,&QListWidget::itemClicked,this,[this](QListWidgetItem* item){if(QApplication::keyboardModifiers()&(Qt::ShiftModifier|Qt::ControlModifier))return;cueShot(shots.row(item),player.isPlaying()||reverse.isActive());});
   connect(&timeline,&QSlider::sliderMoved,this,[this](int v){seek(v);});
   connect(&player,&QMediaPlayer::positionChanged,this,[this](qint64 t){
    if(!timeline.isSliderDown()&&!reverse.isActive()){timeline.setValue(int(t));if(player.isPlaying())timeline.follow(int(t));}
@@ -1347,10 +1413,68 @@ struct Window:QWidget{
   if(reverse.isActive()||player.isPlaying()){stopReverse();player.pause();shuttle=0;}
   else forward();
  }
+ int shotAt(int t)const{
+  return qBound(0,int(std::upper_bound(cuts.cbegin(),cuts.cend(),t)-cuts.cbegin())-1,qMax(0,int(cuts.size())-2));
+ }
+ void cueShot(int row,bool playNow){
+  if(row<0||row+1>=cuts.size())return;
+  shots.setCurrentRow(row,QItemSelectionModel::ClearAndSelect);
+  shots.scrollToItem(shots.item(row),QAbstractItemView::EnsureVisible);
+  stopReverse();cancelReview();
+  int t=cuts[row];
+  if(repeatMode==Selection){repeatMode=Shot;drawRepeat();}
+  timeline.follow(t);timeline.setValue(t);
+  if(repeatMode==Shot)ranges.append(qMakePair(t,cuts[row+1]));
+  else ranges.append(qMakePair(start,end));
+  once=repeatMode==Off;
+  if(!playNow)player.pause();
+  player.setPosition(t);
+  if(playNow){review.start();player.play();}
+ }
+ void adjacentShot(int dir){
+  if(file.isEmpty()||cuts.size()<2)return;
+  bool playing=player.isPlaying()||reverse.isActive();
+  if(!refRows.isEmpty()){
+   int row=qBound(0,refRows.at(currentRange)+dir,refs.count()-1);
+   refs.setCurrentRow(row,QItemSelectionModel::ClearAndSelect);
+   if(playing)playRefs(false,repeatMode!=Off);
+   else cueReference(row);
+   return;
+  }
+  int row=shotAt(timeline.value())+dir;
+  if(row>=0&&row<shots.count())cueShot(row,playing);
+ }
+ void cueReference(int row){
+  if(row<0||row>=refs.count())return;
+  auto r=refs.item(row)->data(Qt::UserRole).toJsonObject();
+  int t=r["in"].toInt();seek(t);
+  ranges.append(qMakePair(t,r["out"].toInt()));refRows.append(row);once=repeatMode==Off;
+ }
+ bool arrowNavigation(QWidget* focus,int key){
+  bool back=key==Qt::Key_Left||key==Qt::Key_Up;
+  int dir=back?-1:1;
+  if(view.rect().contains(view.mapFromGlobal(QCursor::pos()))){step(dir);return true;}
+  bool sideList=focus==&refs||refs.isAncestorOf(focus);
+  if(!sideList&&focus!=&shots&&!shots.isAncestorOf(focus))return false;
+  auto &list=sideList?static_cast<QListWidget&>(refs):static_cast<QListWidget&>(shots);
+  if(!list.count())return true;
+  int row=list.currentRow();
+  if(!sideList&&shots.isWrapping()&&(key==Qt::Key_Up||key==Qt::Key_Down)&&row>=0){
+   auto box=shots.visualItemRect(shots.item(row));
+   auto target=shots.itemAt(box.center()+QPoint(0,dir*shots.gridSize().height()));
+   if(target)row=shots.row(target);
+   else row=qBound(0,row+dir*qMax(1,shots.viewport()->width()/shots.gridSize().width()),shots.count()-1);
+  }else row=row<0?0:qBound(0,row+dir,list.count()-1);
+  if(sideList){refs.setCurrentRow(row,QItemSelectionModel::ClearAndSelect);playRefs(false,repeatMode!=Off);}
+  else cueShot(row,true);
+  return true;
+ }
  void step(int dir){
   resetSpeed();
-  auto frame=qRound64(timeline.value()*fps/1000.);
-  seek(qBound(start,qRound((frame+dir)*1000./fps),qMax(start,end-1)));
+  if(file.isEmpty())return;
+  int target=nearestFrame(qRound(currentFrameMs()+dir*1000./fps));
+  if(target>=end)target=nearestFrame(qRound(end-1000./fps));
+  seek(qBound(start,target,qMax(start,end-1)));
  }
  void jog(int dir){
   int rate=dir*shuttle>0?qMin(4,std::abs(shuttle)*2):1;
@@ -1370,7 +1494,7 @@ struct Window:QWidget{
    if(!dy)dy=wheel->pixelDelta().y()*3;
    if((wheelDebt<0&&dy>0)||(wheelDebt>0&&dy<0))wheelDebt=0;
    wheelDebt+=dy;int ticks=wheelDebt/120;wheelDebt%=120;
-   if(ticks)step(-ticks);
+   if(ticks)step(ticks);
    wheel->accept();return true;
   }
   if(obj==&timeline&&type==QEvent::MouseButtonPress&&static_cast<QMouseEvent*>(event)->modifiers().testFlag(Qt::ControlModifier)){
@@ -1388,6 +1512,10 @@ struct Window:QWidget{
   if(type!=QEvent::KeyPress||file.isEmpty()||qobject_cast<QLineEdit*>(w)||qobject_cast<QAbstractSpinBox*>(w))return false;
   auto k=static_cast<QKeyEvent*>(event);
   if(k->modifiers()&(Qt::ControlModifier|Qt::AltModifier|Qt::MetaModifier))return false;
+  if(k->key()==Qt::Key_Left||k->key()==Qt::Key_Right||k->key()==Qt::Key_Up||k->key()==Qt::Key_Down){
+   if(k->modifiers().testFlag(Qt::ShiftModifier))return false;
+   if(arrowNavigation(w,k->key()))return true;
+  }
   switch(k->key()){
    case Qt::Key_I:edit(0);break;
    case Qt::Key_O:edit(1);break;
@@ -1402,8 +1530,8 @@ struct Window:QWidget{
     if(k->modifiers().testFlag(Qt::ShiftModifier)){view.visibleMarks=!view.visibleMarks;view.update();}
     else frameReview();
    }break;
-   case Qt::Key_Left:case Qt::Key_BracketLeft:case Qt::Key_Comma:step(-1);break;
-   case Qt::Key_Right:case Qt::Key_BracketRight:case Qt::Key_Period:case Qt::Key_Semicolon:step(1);break;
+   case Qt::Key_BracketLeft:case Qt::Key_Comma:step(-1);break;
+   case Qt::Key_BracketRight:case Qt::Key_Period:case Qt::Key_Semicolon:step(1);break;
    default:return false;
   }
   return true;
@@ -1444,6 +1572,14 @@ int main(int argc,char** argv){
       return;
      }
      if(window.shots.count()!=3||window.shots.item(2)->icon().isNull())return;
+     auto play=window.findChild<QPushButton*>("playToggle");
+     if(!play){app.exit(35);return;}
+     window.cueShot(0,false);window.adjacentShot(1);
+     if(window.shots.currentRow()!=1||window.player.isPlaying()){app.exit(36);return;}
+     play->click();window.shots.itemClicked(window.shots.item(2));
+     if(!window.player.isPlaying()||window.shots.currentRow()!=2){app.exit(37);return;}
+     play->click();window.adjacentShot(-1);
+     if(window.player.isPlaying()||window.shots.currentRow()!=1){app.exit(38);return;}
      window.shots.selectAll();
      window.shots.itemDoubleClicked(window.shots.item(1));
      if(!window.loop.isChecked()||window.ranges.size()!=1||window.ranges.first()!=qMakePair(1000,2000)){app.exit(5);return;}
@@ -1480,10 +1616,10 @@ int main(int argc,char** argv){
      mute->click();if(!window.speaker.isMuted()||!mute->isChecked()){app.exit(15);return;}
      window.setGrid(true);window.shots.selectAll();window.edit(3);
      if(window.shots.count()!=1||!window.shots.isWrapping()){app.exit(16);return;}
-     window.timeline.setValue(1000);window.edit(2);
+     window.seek(1000);window.edit(2);
      if(window.shots.count()!=2||window.cuts.at(1)!=1000){app.exit(17);return;}
      auto pos=window.timeline.value();
-     QWheelEvent wheel(QPointF(10,10),QPointF(10,10),{},QPoint(0,-120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+     QWheelEvent wheel(QPointF(10,10),QPointF(10,10),{},QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
      QApplication::sendEvent(&window.view,&wheel);
      if(window.timeline.value()<=pos){app.exit(21);return;}
      if(window.visibleFrame().isNull()){app.exit(22);return;}
