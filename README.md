@@ -5,11 +5,15 @@
 
 A portable Windows viewer for movie references, shot review and MP4 export.
 
-**[Download SequenceFastCut 0.9.0 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.9.0/SequenceFastCut_0.9.0_Windows_x64_Portable.zip)**
+**[Download SequenceFastCut 0.9.1 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.9.1/SequenceFastCut_0.9.1_Windows_x64_Portable.zip)**
 
 Extract the whole archive and run SequenceFastCut.exe.
 
 ## Review controls
+
+![Viewer playback and editing controls](docs/controls.png)
+
+The amber counter shows the estimated frame number from the start of the movie, starting at zero. The timecode remains visible on the left.
 
 | Action | Shortcut |
 | --- | --- |
