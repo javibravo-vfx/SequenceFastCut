@@ -98,4 +98,4 @@ jobs:
           if (!$version) { exit 0 }
           $zip = "SequenceFastCut_${version}_Windows_x64_Portable.zip"
           Compress-Archive -Path portable/* -DestinationPath $zip
-          gh release create "v$version" $zip --target $env:GITHUB_SHA --title "SequenceFastCut $version" --notes "Windows x64 portable. Play / Pause toggle, previous and next shot, arrow playback in Shots and Sequences, wheel up for next frame, faster thumbnails and timestamp-based cuts with 23.976 audio alignment. Extract the entire ZIP and launch SequenceFastCut.exe."
+          gh release create "v$version" $zip --target $env:GITHUB_SHA --title "SequenceFastCut $version" --notes "Windows x64 portable. Arrow keys step frames until you click a thumbnail. Click elsewhere to return to stepping. Removed wheel stepping and refined shot captions, Grid and Marks icons. Extract the entire ZIP and launch SequenceFastCut.exe."
