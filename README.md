@@ -5,13 +5,15 @@
 
 A portable Windows viewer for movie references, shot review and MP4 export.
 
-**[Download SequenceFastCut 0.10.0 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.10.0/SequenceFastCut_0.10.0_Windows_x64_Portable.zip)**
+**[Download SequenceFastCut 0.10.1 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.10.1/SequenceFastCut_0.10.1_Windows_x64_Portable.zip)**
 
 Extract the whole archive and run SequenceFastCut.exe.
 
 ## Review controls
 
 **Previous shot** and **Next shot** jump to adjacent shots. During playback, clicking a thumbnail continues playing from that shot. The central play button switches to pause while playing.
+
+The four-square icon toggles Grid. The bookmark icon opens Marks. Each thumbnail shows the shot number on the left and duration in seconds on the right. The mouse wheel zooms the timeline and leaves the current frame unchanged over the viewer.
 
 The amber counter shows the estimated frame number from the start of the movie, starting at zero. The timecode remains visible on the left.
 
@@ -20,11 +22,10 @@ The amber counter shows the estimated frame number from the start of the movie, 
 | Loop one shot immediately | Double-click its thumbnail |
 | Switch repeat between sequence and current shot | R or click the repeat icon |
 | Switch repeat off | Shift + R or right-click repeat |
-| Step backward or forward | Wheel down or up over the image |
 | Play or pause | Space |
 | Reverse, pause, forward | J, K, L. Repeat J or L for 2× and 4× |
-| Previous or next frame | Left / Right or Up / Down over the viewer. Comma / period and [ / ] also step frames. Semicolon advances |
-| Navigate and play shots | Click the thumbnail strip, grid or Sequences list, then use the arrow keys. Keep the pointer outside the viewer |
+| Previous or next frame | Left / Right or Up / Down by default. Comma / period and [ / ] also step frames. Semicolon advances |
+| Navigate and play shots | Click a thumbnail in the strip, grid or Sequences, then use the arrows. Click elsewhere to return to frame stepping |
 | Mark range | I / O |
 | Zoom to an interval | Ctrl + drag across the timeline and release |
 | Zoom around timeline pointer | Scroll wheel |
