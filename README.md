@@ -5,13 +5,13 @@
 
 A portable Windows viewer for movie references, shot review and MP4 export.
 
-**[Download SequenceFastCut 0.9.1 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.9.1/SequenceFastCut_0.9.1_Windows_x64_Portable.zip)**
+**[Download SequenceFastCut 0.10.0 • Windows x64 ZIP](https://github.com/javibravo-vfx/SequenceFastCut/releases/download/v0.10.0/SequenceFastCut_0.10.0_Windows_x64_Portable.zip)**
 
 Extract the whole archive and run SequenceFastCut.exe.
 
 ## Review controls
 
-![Viewer playback and editing controls](docs/controls.png)
+**Previous shot** and **Next shot** jump to adjacent shots. During playback, clicking a thumbnail continues playing from that shot. The central play button switches to pause while playing.
 
 The amber counter shows the estimated frame number from the start of the movie, starting at zero. The timecode remains visible on the left.
 
@@ -20,10 +20,11 @@ The amber counter shows the estimated frame number from the start of the movie, 
 | Loop one shot immediately | Double-click its thumbnail |
 | Switch repeat between sequence and current shot | R or click the repeat icon |
 | Switch repeat off | Shift + R or right-click repeat |
-| Step backward or forward | Wheel up or down over the image |
+| Step backward or forward | Wheel down or up over the image |
 | Play or pause | Space |
 | Reverse, pause, forward | J, K, L. Repeat J or L for 2× and 4× |
-| Previous or next frame | Left / Right, comma / period, or [ / ]. Semicolon also advances |
+| Previous or next frame | Left / Right or Up / Down over the viewer. Comma / period and [ / ] also step frames. Semicolon advances |
+| Navigate and play shots | Click the thumbnail strip, grid or Sequences list, then use the arrow keys. Keep the pointer outside the viewer |
 | Mark range | I / O |
 | Zoom to an interval | Ctrl + drag across the timeline and release |
 | Zoom around timeline pointer | Scroll wheel |
@@ -88,7 +89,7 @@ Full frame pads to 16:9. Fit original preserves the entire frame without adding 
 
 ## Split a sequence
 
-1. Drop a local MKV, MP4 or MOV. Pause and set In and Out (exclusive). I / O work outside text fields. Arrow stepping uses the average frame duration and is approximate.
+1. Drop a local MKV, MP4 or MOV. Pause and set In and Out (exclusive). I / O work outside text fields. For a split, pause on the first frame of the next shot and press **S**. Leave handles at zero to exclude neighboring frames. Detection records frame timestamps and caches thumbnails for reuse while the movie is open. Outside analyzed ranges, stepping uses the source frame rate and video start time. Variable-rate sources can still require verification. At 24000/1001 fps, export uses 2002 audio samples per frame at 48 kHz.
 2. Detect shots. Raise sensitivity for missed cuts. Detection replaces manual edits. Flashes can cause extra cuts and gradual transitions can be missed.
 3. Click a thumbnail to seek. Shift-select adjacent shots and choose **Merge** to combine them. With one shot selected, Merge removes its starting cut. **Grid** switches between one row and a scrolling grid. Move cut places that boundary at the playhead. **Split** cuts at the playhead.
 4. Check the movie and sequence names. Export into an empty folder. Example output is `pelicula_secuencia_toma_0001.mp4`. Handles extend both ends in frames, including beyond the selection where possible. Stop keeps completed files.
